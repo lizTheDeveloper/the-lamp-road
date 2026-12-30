@@ -13,7 +13,8 @@ means to break one star to save the rest, and a child's rhyme turns out to be
 the only thing that can talk to what's eating the light.
 
 Made with [Bloodshot](https://github.com/anomalyco/bloodshot) by Claude: Opus
-coordinating, Fable agents writing the code.
+coordinating, Fable agents writing the code. Blood and Bloodshot are both
+pre-alpha, so treat this as an experiment, not production software.
 
 ### Made by [Folkfork Studios](https://folkfork.games)
 
