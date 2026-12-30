@@ -1,0 +1,566 @@
+/// The scoring desk: the instruments every cue of the score is written for, and the room they
+/// play in. A cue (`core_score_cues*.blood`) seats players on a `Desk` for one scene and `finish`
+/// returns that scene's music stem: the scene's length plus `SCORE_TAIL_S` of ring-out, unducked
+/// and unmastered. Stems are made one scene at a time, ahead of the playhead, so everything here
+/// has to render many times faster than it plays.
+///
+/// Players:
+/// - the pad voices (`Desk.note`): strings, choir, horns, organ, sub and flute. Each is a few
+///   detuned chairs reading band-limited single-cycle tables, with vibrato, slow drift and a
+///   timbre that brightens as the note swells. The engine's physically modelled bow
+///   (`Ensemble.bow`) is lovely and takes about as long to render as to play, so the sections are
+///   voiced here and the engine players are kept for the featured sounds below;
+/// - the engine's FM glass (`audio.FmVoice`) for the music box and Cradle's glass (`Desk.glass`);
+/// - the engine's `Ensemble` for drums (`CinemaDrum`), bowed bronze, the brass choir and the solo
+///   voice (`Desk.drum`, `Desk.bronze`, `Desk.brass`, `Desk.sing`);
+/// - air and ticks from filtered noise (`Desk.air`, `Desk.tick`).
+/// Everyone shares one hall: the engine's `HouseholderFdnReverb`.
+namespace bloodshot.opera
+
+/// Ring-out a stem carries past the end of its scene. Never longer than the shortest scene.
+pub const SCORE_TAIL_S: f64 = 8.0
+
+priv const TAB: u64 = 1024
+priv const TAB_ROW: u64 = 1025
+priv const BANDS: u64 = 8
+priv const BAND_BASE_HZ: f64 = 27.5
+priv const CTL: u64 = 64
+
+pub const STRINGS: u64 = 0
+pub const CHOIR: u64 = 1
+pub const HUM: u64 = 2
+pub const HORN: u64 = 3
+pub const ORGAN: u64 = 4
+pub const SUB: u64 = 5
+pub const FLUTE: u64 = 6
+priv const TIMBRES: u64 = 7
+
+/// Hash noise in [0, 1): the same for the same `seed`, everywhere.
+pub fn score_rand(seed: u64) -> f64 {
+    let z = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15u64).wrapping_add(0x1234_5678_9ABC_DEF1u64)
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64)
+    z = z ^ (z >> 31)
+    (z >> 11).to_f64() / 9007199254740992.0
+}
+
+priv fn formant_peak(hz: f64, fc: f64, bw: f64) -> f64 {
+    let d = (hz - fc) / bw
+    1.0 / (1.0 + d * d)
+}
+
+/// Level of harmonic `n` (sounding at `hz`) in the dark and the bright cycle of `timbre`.
+priv fn harmonic_level(timbre: u64, n: u64, hz: f64) -> (f64, f64) {
+    let nf = n.to_f64()
+    if timbre == STRINGS {
+        let body = 0.55 + 0.9 * formant_peak(hz, 280.0, 130.0) + 0.6 * formant_peak(hz, 520.0, 190.0) + 0.5 * formant_peak(hz, 1100.0, 400.0)
+        let hill = formant_peak(hz, 2700.0, 1000.0)
+        let dark = std.f64.pow(nf, -1.55) * (body + 0.3 * hill) / (1.0 + std.f64.pow(hz / 1900.0, 2.0))
+        let bright = std.f64.pow(nf, -1.0) * (body + 1.5 * hill) / (1.0 + std.f64.pow(hz / 5200.0, 2.0))
+        return (dark, bright)
+    }
+    if timbre == CHOIR {
+        let ah = 0.12 + formant_peak(hz, 700.0, 130.0) + 0.6 * formant_peak(hz, 1150.0, 150.0) + 0.3 * formant_peak(hz, 2700.0, 260.0) + 0.16 * formant_peak(hz, 3400.0, 320.0)
+        let oh = 0.12 + formant_peak(hz, 480.0, 110.0) + 0.5 * formant_peak(hz, 850.0, 140.0) + 0.18 * formant_peak(hz, 2600.0, 280.0)
+        return (std.f64.pow(nf, -1.7) * oh, std.f64.pow(nf, -1.25) * ah)
+    }
+    if timbre == HUM {
+        let oo = 0.1 + formant_peak(hz, 330.0, 110.0) + 0.35 * formant_peak(hz, 780.0, 140.0) + 0.06 * formant_peak(hz, 2500.0, 300.0)
+        let oh = 0.1 + formant_peak(hz, 450.0, 120.0) + 0.5 * formant_peak(hz, 820.0, 150.0) + 0.14 * formant_peak(hz, 2600.0, 300.0)
+        return (std.f64.pow(nf, -2.0) * oo, std.f64.pow(nf, -1.6) * oh)
+    }
+    if timbre == HORN {
+        let bell = 0.5 + formant_peak(hz, 450.0, 320.0)
+        let dark = bell / (nf * (1.0 + std.f64.pow(hz / 520.0, 3.0)))
+        let bright = bell / (std.f64.pow(nf, 0.85) * (1.0 + std.f64.pow(hz / 2100.0, 3.0)))
+        return (dark, bright)
+    }
+    if timbre == ORGAN {
+        let dark: f64 = if n == 1 { 1.0 } else if n == 2 { 0.6 } else if n == 3 { 0.2 } else if n == 4 { 0.32 } else if n == 8 { 0.1 } else { 0.0 }
+        let extra: f64 = if n == 5 { 0.14 } else if n == 6 { 0.26 } else if n == 8 { 0.2 } else if n == 10 { 0.1 } else if n == 12 { 0.1 } else if n == 16 { 0.07 } else { 0.0 }
+        return (dark, dark + extra + (if n == 3 { 0.25 } else { 0.0 }))
+    }
+    if timbre == SUB {
+        let a: f64 = if n == 1 { 1.0 } else if n == 2 { 0.16 } else if n == 3 { 0.05 } else { 0.0 }
+        return (a, a + (if n == 2 { 0.2 } else if n == 3 { 0.1 } else if n == 4 { 0.05 } else { 0.0 }))
+    }
+    let a: f64 = if n == 1 { 1.0 } else if n == 2 { 0.2 } else if n == 3 { 0.06 } else { 0.0 }
+    (a, a + (if n == 2 { 0.25 } else if n == 3 { 0.18 } else if n == 4 { 0.07 } else if n == 5 { 0.03 } else { 0.0 }))
+}
+
+/// One timbre: a dark and a bright single cycle for each octave band, `TAB_ROW` samples a row
+/// (the last repeats the first), every row at the same loudness.
+pub struct ToneTable {
+    pub dark: Vec<f32>
+    pub bright: Vec<f32>
+}
+
+priv fn ToneTable.build(timbre: u64) -> ToneTable {
+    let dark: Vec<f32> = Vec.filled(BANDS * TAB_ROW, 0.0)
+    let bright: Vec<f32> = Vec.filled(BANDS * TAB_ROW, 0.0)
+    let a: Vec<f64> = Vec.filled(TAB, 0.0)
+    let b: Vec<f64> = Vec.filled(TAB, 0.0)
+    for band in 0..BANDS {
+        let lo = BAND_BASE_HZ * std.f64.pow(2.0, band.to_f64())
+        let centre = lo * 1.4142
+        let top = std.num.min<u64>(96, (15000.0 / (lo * 2.0)).to_u64())
+        for i in 0..TAB { a[i] = 0.0; b[i] = 0.0 }
+        for n in 1..(top + 1) {
+            let (ad, ab) = harmonic_level(timbre, n, centre * n.to_f64())
+            if ad <= 0.0 && ab <= 0.0 { continue }
+            let phase = score_rand(timbre * 7919 + n * 104729) * 6.283185307179586
+            let step = 6.283185307179586 * n.to_f64() / TAB.to_f64()
+            let c = std.f64.cos(phase)
+            let s = std.f64.sin(phase)
+            let dc = std.f64.cos(step)
+            let ds = std.f64.sin(step)
+            for i in 0..TAB {
+                a[i] += ad * s
+                b[i] += ab * s
+                let nc = c * dc - s * ds
+                s = s * dc + c * ds
+                c = nc
+            }
+        }
+        let ea: f64 = 0.0
+        let eb: f64 = 0.0
+        for i in 0..TAB { ea += a[i] * a[i]; eb += b[i] * b[i] }
+        let ga = if ea > 0.0 { 0.35 / std.f64.sqrt(ea / TAB.to_f64()) } else { 0.0 }
+        let gb = if eb > 0.0 { 0.35 / std.f64.sqrt(eb / TAB.to_f64()) } else { 0.0 }
+        let row = band * TAB_ROW
+        for i in 0..TAB {
+            dark[row + i] = (a[i] * ga).to_f32()
+            bright[row + i] = (b[i] * gb).to_f32()
+        }
+        dark[row + TAB] = dark[row]
+        bright[row + TAB] = bright[row]
+    }
+    ToneTable { dark: move dark, bright: move bright }
+}
+
+/// One held note for a pad voice. Times are scene seconds; the note sounds from `t`, releases at
+/// `t + dur` and is gone `rel` later.
+@derive(Copy)
+pub struct Note {
+    pub t: f64 = 0.0
+    pub dur: f64 = 1.0
+    pub midi: f32 = 60.0
+    pub db: f32 = -24.0
+    pub att: f32 = 0.7
+    pub rel: f32 = 1.4
+    pub pan: f32 = 0.0
+    /// Spread between the chairs in cents, and vibrato depth in cents.
+    pub detune: f32 = 8.0
+    pub vib: f32 = 6.0
+    /// Timbre at rest (0 dark .. 1 bright) and how much more it opens at the top of the swell.
+    pub bright: f32 = 0.25
+    pub bloom: f32 = 0.35
+    /// 0 holds level between attack and release; 1 swells to a crest in the middle.
+    pub arc: f32 = 0.0
+    /// Bow tremolo depth.
+    pub trem: f32 = 0.0
+    /// Hall send.
+    pub send: f32 = 0.5
+}
+
+priv struct Chair {
+    ph: f32 = 0.0
+    cents: f64 = 0.0
+    pl: f32 = 0.7
+    pr: f32 = 0.7
+    vib_hz: f64 = 5.4
+    vib_ph: f64 = 0.0
+    drift_hz: f64 = 0.2
+    drift_ph: f64 = 0.0
+    amp_hz: f64 = 0.3
+    amp_ph: f64 = 0.0
+    inc: f32 = 0.0
+    g: f32 = 0.0
+}
+
+/// One scene's players, their close sound (`dry`) and what they send to the hall (`send`).
+pub struct Desk {
+    /// Scene length and stem length in seconds.
+    pub len: f64
+    pub total: f64
+    pub frames: u64
+    pub dry: Vec<f32>
+    pub send: Vec<f32>
+    /// The engine players' own track; it joins the others in `finish`.
+    pub e: bloodshot.Ensemble
+    pub e_used: bool = false
+    pub tones: Vec<Option<ToneTable>>
+    pub seed: u64
+    /// Hall: decay in seconds and return gain.
+    pub hall_s: f32 = 3.2
+    pub hall_gain: f32 = 0.5
+    /// First and last frame anyone has played in, so the hall only runs where there is sound.
+    pub used_from: u64 = 0
+    pub used_to: u64 = 0
+}
+
+priv fn Desk.touch(mut d: Desk, from: u64, to: u64) {
+    if d.used_to == 0 || from < d.used_from { d.used_from = from }
+    if to > d.used_to { d.used_to = to }
+}
+
+pub fn Desk.new(len_s: f64, seed: u64) -> Desk {
+    let total = len_s + SCORE_TAIL_S
+    let frames = (total * audio.SR_F64).to_u64()
+    let tones: Vec<Option<ToneTable>> = []
+    for _ in 0..TIMBRES { tones.push(.None) }
+    Desk {
+        len: len_s, total, frames
+        dry: Vec.filled(frames * 2, 0.0), send: Vec.filled(frames * 2, 0.0)
+        e: bloodshot.Ensemble.new(ns(total)), tones: move tones, seed
+    }
+}
+
+pub fn midi_hz(midi: f32) -> f64 { 440.0 * std.f64.pow(2.0, (midi.to_f64() - 69.0) / 12.0) }
+
+priv fn pan_pair(pan: f64) -> (f32, f32) {
+    let p = if pan < -1.0 { -1.0 } else if pan > 1.0 { 1.0 } else { pan }
+    let ang = (p + 1.0) * 0.7853981633974483
+    (std.f64.cos(ang).to_f32(), std.f64.sin(ang).to_f32())
+}
+
+priv fn chairs_of(timbre: u64) -> u64 {
+    if timbre == STRINGS { 4 } else if timbre == CHOIR || timbre == HUM { 3 } else if timbre == HORN || timbre == ORGAN { 2 } else { 1 }
+}
+
+/// Seats one pad voice. The stem keeps what falls inside it; a note that starts past it is dropped.
+pub fn Desk.note(mut d: Desk, timbre: u64, n: Note) {
+    if !(n.dur > 0.0) || n.t < 0.0 { return }
+    let sr = audio.SR_F64
+    let start = (n.t * sr).to_u64()
+    if start >= d.frames { return }
+    if d.tones[timbre] is .None { d.tones[timbre] = .Some(ToneTable.build(timbre)) }
+    let .Some(tone) = d.tones[timbre] else { return }
+    let hz = midi_hz(n.midi)
+    let band_f = std.f64.floor(std.f64.log2(hz / BAND_BASE_HZ))
+    let band: u64 = if band_f < 0.0 { 0 } else if band_f >= BANDS.to_f64() { BANDS - 1 } else { band_f.to_u64() }
+    let row = band * TAB_ROW
+    let att = std.num.max<f64>(0.004, std.num.min<f64>(n.att.to_f64(), n.dur))
+    let rel = std.num.max<f64>(0.01, n.rel.to_f64())
+    let count = std.num.min<u64>(((n.dur + rel) * sr).to_u64(), d.frames - start)
+    d.touch(start, start + count)
+    let chairs = chairs_of(timbre)
+    let level = std.f64.pow(10.0, n.db.to_f64() / 20.0) / std.f64.sqrt(chairs.to_f64())
+    let key = d.seed ^ (start * 31 + (n.midi * 64.0).to_u64() * 7 + timbre)
+    let cs: Vec<Chair> = []
+    for c in 0..chairs {
+        let k = key.wrapping_add(c * 977)
+        let pos: f64 = if chairs == 1 { 0.0 } else { (c.to_f64() / (chairs - 1).to_f64()) * 2.0 - 1.0 }
+        // Outer chairs sit wide and tune wide; alternate sides so pitch does not track pan.
+        let side: f64 = if (c & 1) == 0 { pos } else { -pos }
+        let (pl, pr) = pan_pair(n.pan.to_f64() + 0.55 * side)
+        cs.push(Chair {
+            ph: (score_rand(k) * TAB.to_f64()).to_f32()
+            cents: n.detune.to_f64() * pos + (score_rand(k + 1) - 0.5) * 2.0
+            pl, pr
+            vib_hz: 4.9 + score_rand(k + 2) * 1.1, vib_ph: score_rand(k + 3) * 6.283185307179586
+            drift_hz: 0.11 + score_rand(k + 4) * 0.23, drift_ph: score_rand(k + 5) * 6.283185307179586
+            amp_hz: 0.17 + score_rand(k + 6) * 0.3, amp_ph: score_rand(k + 7) * 6.283185307179586
+        })
+    }
+    let tab_per_hz = TAB.to_f64() / sr
+    let trem_hz = 10.5 + score_rand(key + 11) * 2.0
+    let send = n.send
+    let tabf = TAB.to_f32()
+    let prev_env: f64 = 0.0
+    let prev_b: f32 = 0.0
+    let f: u64 = 0
+    while f < count {
+        let blk = std.num.min<u64>(CTL, count - f)
+        // Control rate: the envelope, timbre and each chair's pitch at the end of this block.
+        let x = (f + blk).to_f64() / sr
+        let rise = if x < att { 0.5 - 0.5 * std.f64.cos(3.141592653589793 * x / att) } else { 1.0 }
+        let fall = if x > n.dur { 0.5 + 0.5 * std.f64.cos(3.141592653589793 * std.num.min<f64>(1.0, (x - n.dur) / rel)) } else { 1.0 }
+        let u = std.num.min<f64>(1.0, x / n.dur)
+        let arch = (1.0 - n.arc.to_f64()) + n.arc.to_f64() * std.f64.sin(3.141592653589793 * u)
+        let trem = 1.0 - n.trem.to_f64() * (0.5 + 0.5 * std.f64.sin(6.283185307179586 * trem_hz * x))
+        let env = rise * fall * arch * trem
+        let b1 = std.num.max<f64>(0.0, std.num.min<f64>(1.0, n.bright.to_f64() + n.bloom.to_f64() * rise * fall * arch)).to_f32()
+        let vib_in = std.num.max<f64>(0.0, std.num.min<f64>(1.0, (x - 0.25) / 0.7))
+        for c in 0..chairs {
+            let ch = cs[c]
+            let cents = ch.cents + n.vib.to_f64() * vib_in * std.f64.sin(ch.vib_ph + 6.283185307179586 * ch.vib_hz * x)
+                + 3.5 * std.f64.sin(ch.drift_ph + 6.283185307179586 * ch.drift_hz * x)
+            cs[c].inc = (hz * std.f64.pow(2.0, cents / 1200.0) * tab_per_hz).to_f32()
+            cs[c].g = (level * (1.0 + 0.09 * std.f64.sin(ch.amp_ph + 6.283185307179586 * ch.amp_hz * x))).to_f32()
+        }
+        let e0 = prev_env.to_f32()
+        let de = ((env - prev_env) / blk.to_f64()).to_f32()
+        let db = (b1 - prev_b) / blk.to_f32()
+        for i in 0..blk {
+            let e = e0 + de * i.to_f32()
+            let b = prev_b + db * i.to_f32()
+            let l: f32 = 0.0
+            let r: f32 = 0.0
+            for c in 0..chairs {
+                let ph = cs[c].ph + cs[c].inc
+                if ph >= tabf { ph -= tabf }
+                cs[c].ph = ph
+                let k = ph.to_u64()
+                let fr = ph - k.to_f32()
+                let d0 = tone.dark[row + k]
+                let dv = d0 + (tone.dark[row + k + 1] - d0) * fr
+                let b0 = tone.bright[row + k]
+                let bv = b0 + (tone.bright[row + k + 1] - b0) * fr
+                let v = (dv + (bv - dv) * b) * cs[c].g
+                l += v * cs[c].pl
+                r += v * cs[c].pr
+            }
+            let o = (start + f + i) * 2
+            d.dry[o] += l * e
+            d.dry[o + 1] += r * e
+            d.send[o] += l * e * send
+            d.send[o + 1] += r * e * send
+        }
+        prev_env = env
+        prev_b = b1
+        f += blk
+    }
+}
+
+/// The engine's four-operator FM glass: a pluck when `attack_ms` is 0 and `decay` is 1 (the music
+/// box), a slow bloom otherwise (Cradle, the lamps). `tone` runs from soft (0) to bright (1).
+@derive(Copy)
+pub struct GlassNote {
+    pub t: f64
+    pub midi: f32
+    pub db: f32
+    pub pan: f32 = 0.0
+    pub attack_ms: f32 = 0.0
+    pub decay: f32 = 1.0
+    pub detune: f32 = 0.0
+    pub tone: f32 = 0.5
+    pub send: f32 = 0.4
+}
+
+pub fn Desk.glass(mut d: Desk, g: GlassNote) {
+    if g.t < 0.0 { return }
+    let start = (g.t * audio.SR_F64).to_u64()
+    if start >= d.frames { return }
+    let v = audio.FmVoice.new()
+    v.trigger(audio.FmAlgo.TwoTwo, midi_hz(g.midi).to_f32(), 0.8, g.pan, 0.25 + 0.5 * g.tone, 0.55, 0.6)
+    v.shape(g.attack_ms, g.decay, g.detune)
+    let gain = std.f64.pow(10.0, g.db.to_f64() / 20.0).to_f32() * 1.25
+    // The carriers are 45 dB down after a second and a half per unit of `decay`; the rest is faded.
+    let limit = std.num.min<u64>(d.frames - start, (audio.SR_F64 * (0.35 + 1.5 * g.decay.to_f64() + 0.002 * g.attack_ms.to_f64())).to_u64())
+    d.touch(start, start + limit)
+    let i: u64 = 0
+    while i < limit && v.is_active() {
+        let (l, r) = v.step()
+        // A voice still sounding at the cap leaves over its last 200 ms rather than stopping.
+        let w: f32 = if limit - i < 9600 { (limit - i).to_f32() / 9600.0 } else { 1.0 }
+        let o = (start + i) * 2
+        d.dry[o] += l * gain * w
+        d.dry[o + 1] += r * gain * w
+        d.send[o] += l * gain * w * g.send
+        d.send[o + 1] += r * gain * w * g.send
+        i += 1
+    }
+}
+
+/// A drum: the engine's `CinemaDrum`, `hz` the shell's root (26..110).
+pub fn Desk.drum(mut d: Desk, t: f64, hz: f32, decay_s: f32, db: f32) {
+    if t < 0.0 || t >= d.total { return }
+    d.e.drum(t, hz, decay_s, db)
+    d.e_used = true
+}
+
+/// Bowed bronze from the engine, cresting at `t + rise`.
+pub fn Desk.bronze(mut d: Desk, t: f64, rise: f64, dur: f64, midi: f32, db: f32, pan: f32) {
+    if t < 0.0 || t + dur >= d.total { return }
+    d.e.bronze(bloodshot.Swell { start_s: t, crest_s: t + rise, end_s: t + dur, hz: midi_hz(midi), level_db: db, pan })
+    d.e_used = true
+}
+
+/// The engine's brass choir, cresting at `t + rise`; `interval` voices the second pair of players.
+pub fn Desk.brass(mut d: Desk, t: f64, rise: f64, dur: f64, midi: f32, db: f32, interval: f32) {
+    if t < 0.0 || t + dur >= d.total { return }
+    d.e.brass(bloodshot.Swell { start_s: t, crest_s: t + rise, end_s: t + dur, hz: midi_hz(midi), level_db: db }, interval, 0.12)
+    d.e_used = true
+}
+
+/// The engine's solo voice: one wordless sung line.
+pub fn Desk.sing(mut d: Desk, t: f64, rise: f64, dur: f64, midi: f32, db: f32, from: audio.Vowel, to: audio.Vowel) {
+    if t < 0.0 || t + dur >= d.total { return }
+    d.e.sing(bloodshot.Swell { start_s: t, crest_s: t + rise, end_s: t + dur, hz: midi_hz(midi), level_db: db }, from, to)
+    d.e_used = true
+}
+
+/// Breath: noise between `lo_hz` and `hi_hz`, swelling to `t + dur * crest` and away again.
+pub fn Desk.air(mut d: Desk, t: f64, dur: f64, crest: f64, lo_hz: f64, hi_hz: f64, db: f32) {
+    if t < 0.0 || !(dur > 0.0) { return }
+    let sr = audio.SR_F64
+    let start = (t * sr).to_u64()
+    if start >= d.frames { return }
+    let count = std.num.min<u64>((dur * sr).to_u64(), d.frames - start)
+    d.touch(start, start + count)
+    let gain = std.f64.pow(10.0, db.to_f64() / 20.0) * 3.0
+    let a_lo = 1.0 - std.f64.exp(-6.283185307179586 * lo_hz / sr)
+    let a_hi = 1.0 - std.f64.exp(-6.283185307179586 * hi_hz / sr)
+    let key = d.seed ^ (start * 131 + 17)
+    let lp_l: f64 = 0.0
+    let lp_r: f64 = 0.0
+    let hp_l: f64 = 0.0
+    let hp_r: f64 = 0.0
+    let state = key | 1
+    for i in 0..count {
+        let u = i.to_f64() / count.to_f64()
+        let env = if u < crest { 0.5 - 0.5 * std.f64.cos(3.141592653589793 * u / crest) } else { 0.5 + 0.5 * std.f64.cos(3.141592653589793 * (u - crest) / (1.0 - crest)) }
+        state = state ^ (state << 13)
+        state = state ^ (state >> 7)
+        state = state ^ (state << 17)
+        let wl = (state & 0xFFFF).to_f64() / 32768.0 - 1.0
+        let wr = ((state >> 20) & 0xFFFF).to_f64() / 32768.0 - 1.0
+        lp_l += a_hi * (wl - lp_l)
+        lp_r += a_hi * (wr - lp_r)
+        hp_l += a_lo * (lp_l - hp_l)
+        hp_r += a_lo * (lp_r - hp_r)
+        let l = ((lp_l - hp_l) * env * env * gain).to_f32()
+        let r = ((lp_r - hp_r) * env * env * gain).to_f32()
+        let o = (start + i) * 2
+        d.dry[o] += l
+        d.dry[o + 1] += r
+        d.send[o] += l * 0.6
+        d.send[o + 1] += r * 0.6
+    }
+}
+
+/// A dry tick: a short damped tone, like a relay or a clock.
+pub fn Desk.tick(mut d: Desk, t: f64, hz: f64, db: f32, pan: f32) {
+    if t < 0.0 { return }
+    let sr = audio.SR_F64
+    let start = (t * sr).to_u64()
+    if start >= d.frames { return }
+    let count = std.num.min<u64>(2880, d.frames - start)
+    d.touch(start, start + count)
+    let gain = std.f64.pow(10.0, db.to_f64() / 20.0)
+    let (pl, pr) = pan_pair(pan.to_f64())
+    for i in 0..count {
+        let x = i.to_f64() / sr
+        let env = std.f64.exp(-x * 110.0) * std.num.min<f64>(1.0, i.to_f64() / 24.0)
+        let v = (gain * env * (std.f64.sin(6.283185307179586 * hz * x) + 0.4 * std.f64.sin(6.283185307179586 * hz * 2.76 * x))).to_f32()
+        let o = (start + i) * 2
+        d.dry[o] += v * pl
+        d.dry[o + 1] += v * pr
+        d.send[o] += v * pl * 0.25
+        d.send[o + 1] += v * pr * 0.25
+    }
+}
+
+/// Plays everyone through the hall and returns the stem: interleaved stereo, `d.frames` long,
+/// faded to nothing over its last half second.
+pub fn Desk.finish(move d: Desk) -> Vec<f32> {
+    let out = move d.dry
+    let send = move d.send
+    let n = out.len()
+    let from = d.used_from
+    let to = d.used_to
+    if d.e_used {
+        let es = d.e.track.samples.view_of()
+        let m = std.num.min<u64>(n, es.len)
+        for i in 0..m {
+            out[i] += es[i]
+            send[i] += es[i] * 0.45
+        }
+        from = 0
+        to = d.frames
+    }
+    // The hall runs from the first sound to the last one plus its own decay.
+    let ring = ((d.hall_s.to_f64() * 1.6 + 0.5) * audio.SR_F64).to_u64()
+    let hall_to = std.num.min<u64>(d.frames, to + ring)
+    if hall_to > from {
+        let cfg = bloodshot.AuxReverbConfig {
+            decay_s: d.hall_s, predelay_ms: 26.0, damp: 0.6, size: 1.0, early_level: 0.22
+            input_hpf_hz: 70.0, lf_ratio: 1.12, lf_xover_hz: 260.0, mod_depth: 8.5
+        }
+        let wet = bloodshot.run_fdn_interleaved(send.slice(from * 2, hall_to * 2).view_of(), audio.SR, cfg, false)
+        let m = std.num.min<u64>((hall_to - from) * 2, wet.samples.len())
+        let g = d.hall_gain
+        for i in 0..m { out[from * 2 + i] += wet.samples[i] * g }
+        // Whatever still rings where the hall stops leaves over 100 ms.
+        if hall_to < d.frames {
+            let fade = std.num.min<u64>(4800, hall_to - from)
+            for k in 0..fade {
+                let w = 1.0 - k.to_f32() / fade.to_f32()
+                let o = (hall_to - 1 - k) * 2
+                out[o] -= wet.samples[o - from * 2] * g * w
+                out[o + 1] -= wet.samples[o + 1 - from * 2] * g * w
+            }
+        }
+    }
+    let fade = std.num.min<u64>(d.frames, 24000)
+    for k in 0..fade {
+        let w = k.to_f32() / fade.to_f32()
+        let o = (d.frames - 1 - k) * 2
+        out[o] *= w
+        out[o + 1] *= w
+    }
+    move out
+}
+
+// ── Stem edits ───────────────────────────────────────────────────────────────
+
+/// Silences `stem` from `t` on, over `fade_s`: a hard stop when that is a few milliseconds.
+pub fn stem_cut(mut stem: Vec<f32>, t: f64, fade_s: f64) {
+    let frames = stem.len() / 2
+    let a = (t * audio.SR_F64).to_u64()
+    let n = std.num.max<u64>(1, (fade_s * audio.SR_F64).to_u64())
+    for f in a..frames {
+        let w: f32 = if f - a < n { 0.5 + 0.5 * std.f64.cos(3.141592653589793 * (f - a).to_f64() / n.to_f64()).to_f32() } else { 0.0 }
+        stem[f * 2] *= w
+        stem[f * 2 + 1] *= w
+    }
+}
+
+/// Scales `stem` by a gain that moves from `g0` at `t0` to `g1` at `t1` and holds `g1` after.
+pub fn stem_ramp(mut stem: Vec<f32>, t0: f64, t1: f64, g0: f32, g1: f32) {
+    let frames = stem.len() / 2
+    let a = std.num.min<u64>(frames, (t0 * audio.SR_F64).to_u64())
+    let b = std.num.max<u64>(a + 1, (t1 * audio.SR_F64).to_u64())
+    for f in a..frames {
+        let u: f32 = if f < b { (f - a).to_f32() / (b - a).to_f32() } else { 1.0 }
+        let s = u * u * (3.0 - 2.0 * u)
+        let g = g0 + (g1 - g0) * s
+        stem[f * 2] *= g
+        stem[f * 2 + 1] *= g
+    }
+}
+
+/// Adds `other` into `stem`, sample for sample.
+pub fn stem_add(mut stem: Vec<f32>, other: Vec<f32>) {
+    let n = std.num.min<u64>(stem.len(), other.len())
+    for i in 0..n { stem[i] += other[i] }
+}
+
+/// Slows `stem` like a tape from `t0`: the playback rate glides from 1 to `rate` over `glide_s`
+/// and stays there, so pitch and tempo sink together. What no longer fits falls off the end.
+pub fn stem_slow(mut stem: Vec<f32>, t0: f64, glide_s: f64, rate: f64) {
+    let frames = stem.len() / 2
+    let a = (t0 * audio.SR_F64).to_u64()
+    if a + 2 >= frames { return }
+    let src: Vec<f32> = []
+    for i in (a * 2)..(frames * 2) { src.push(stem[i]) }
+    let n = frames - a
+    let glide = std.num.max<f64>(1.0, glide_s * audio.SR_F64)
+    let pos: f64 = 0.0
+    for i in 0..n {
+        let u = std.num.min<f64>(1.0, i.to_f64() / glide)
+        let s = u * u * (3.0 - 2.0 * u)
+        let k = pos.to_u64()
+        let fr = (pos - k.to_f64()).to_f32()
+        let o = (a + i) * 2
+        if k + 1 < n {
+            stem[o] = src[k * 2] + (src[k * 2 + 2] - src[k * 2]) * fr
+            stem[o + 1] = src[k * 2 + 1] + (src[k * 2 + 3] - src[k * 2 + 1]) * fr
+        } else {
+            stem[o] = 0.0
+            stem[o + 1] = 0.0
+        }
+        pos += 1.0 + (rate - 1.0) * s
+    }
+}

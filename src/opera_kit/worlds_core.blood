@@ -1,0 +1,135 @@
+/// Opera kit · worlds · helpers shared by the ring city, eggshell, lanterns and Asha files.
+namespace bloodshot.opera_kit
+
+/// Perlin fBm in about [-1, 1].
+pub fn wl_fb(seed: u32, p: bloodshot.V3, oct: u32) -> f32 {
+    bloodshot.Noise { seed }.fbm3(p.x, p.y, p.z, oct)
+}
+
+/// Unit direction for longitude `lon` and latitude `lat` (matches `uv_sphere`).
+pub fn wl_dir(lon: f32, lat: f32) -> bloodshot.V3 {
+    v(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), std.f32.cos(lat) * std.f32.sin(lon))
+}
+
+/// Rotation about +Y by `a` radians, at the origin.
+pub fn wl_yaw(a: f32) -> bloodshot.Transform3D {
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    bloodshot.Transform3D { x: v(c, 0.0, -s), y: v(0.0, 1.0, 0.0), z: v(s, 0.0, c), origin: v(0.0, 0.0, 0.0) }
+}
+
+/// Uniform scale of a placement (length of its X axis).
+pub fn wl_scale(m: bloodshot.Transform3D) -> f32 { m.x.length() }
+
+/// `m` with its origin moved to `p` (a world point), axes kept.
+pub fn wl_moved(m: bloodshot.Transform3D, p: bloodshot.V3) -> bloodshot.Transform3D {
+    bloodshot.Transform3D { x: m.x, y: m.y, z: m.z, origin: p }
+}
+
+@derive(Copy)
+priv struct wl_WindowKernel {
+    priv seed: u64
+    priv cells: u32
+    priv px: u32
+    priv lit: f32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for wl_WindowKernel {
+    fn eval(k: wl_WindowKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let cx = (x / k.px).to_u64()
+        let cy = (y / k.px).to_u64()
+        let fx = x % k.px
+        let fy = y % k.px
+        let id = cy * 4096u64 + cx
+        // A lit pane with a dark frame; whole floors sometimes share a light.
+        let inside = fx >= 3u32 && fx < k.px - 3u32 && fy >= 4u32 && fy < k.px - 5u32
+        let floor_on = rnd(k.seed, cy, 77u64) < 0.25
+        let on = rnd(k.seed, id, 0u64) < k.lit || (floor_on && rnd(k.seed, id, 5u64) < 0.7)
+        if !inside || !on { return bloodshot.Rgba2D { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+        let h = rnd(k.seed, id, 1u64)
+        let b = 0.35 + 0.65 * rnd(k.seed, id, 2u64)
+        let c = if h < 0.62 { v(1.0, 0.70, 0.36) } else if h < 0.88 { v(1.0, 0.90, 0.72) } else if h < 0.97 { v(0.62, 0.88, 1.0) } else { v(1.0, 0.30, 0.18) }
+        bloodshot.Rgba2D { r: c.x * b, g: c.y * b, b: c.z * b, a: 1.0 }
+    }
+}
+
+/// A tileable field of small lit windows (sRGB emissive map, 16 x 16 windows, 256 px).
+/// Use it as `emissive_map` on box-built structures whose UVs are metric (`push_box(.., uv_per_m)`).
+pub fn wl_window_tile(mut g: bloodshot.Geometry3D, seed: u64, lit: f32) -> bloodshot.Map3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let img = bloodshot.Color2D.bake_par(256u32, 256u32, wl_WindowKernel { seed, cells: 16u32, px: 16u32, lit })
+    img.upload_srgb(mut g)?.repeat()
+}
+
+/// A flat quad a, b, c, d (counter-clockwise seen from its front) with UVs 0..1.
+pub fn wl_quad(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3) {
+    m.push_quad([a, b, c, d], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+}
+
+/// A box of `size` whose local +Y points along `up`, centred at `c`.
+pub fn wl_box(mut m: bloodshot.Mesh3D, c: bloodshot.V3, up: bloodshot.V3, size: bloodshot.V3, uv_per_m: f32) {
+    m.push_box_xform(size, bloodshot.Transform3D.align_y(c, up), uv_per_m)
+}
+
+/// A tube between two points with `sides` sides.
+pub fn wl_tube(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r: f32, sides: u64) {
+    m.push_tube(a, b, bloodshot.TubeOptions { r0: r, r1: r, segments: sides, cap: true })
+}
+
+/// A closed circle of tube segments: centre, two in-plane unit axes, radius.
+pub fn wl_hoop(mut m: bloodshot.Mesh3D, c: bloodshot.V3, ax: bloodshot.V3, az: bloodshot.V3, radius: f32, segs: u64, r: f32, sides: u64) {
+    for i in 0u64..segs {
+        let a0 = TAU * i.to_f32() / segs.to_f32()
+        let a1 = TAU * (i + 1u64).to_f32() / segs.to_f32()
+        let p0 = c.add(ax.mul(radius * std.f32.cos(a0))).add(az.mul(radius * std.f32.sin(a0)))
+        let p1 = c.add(ax.mul(radius * std.f32.cos(a1))).add(az.mul(radius * std.f32.sin(a1)))
+        m.push_tube(p0, p1, bloodshot.TubeOptions { r0: r, r1: r, segments: sides, cap: false })
+    }
+}
+
+/// A soft ball of emission density for `Material3D.medium`: (1 - r^2)^power, zero at the box face.
+pub fn wl_halo_volume(mut g: bloodshot.Geometry3D, power: f32) -> bloodshot.VolId fails { bloodshot.Error } {
+    let n = 40u32
+    let vol = bloodshot.Vol3D.new(n, n, n)?
+    for z in 0u32..n {
+        for y in 0u32..n {
+            for x in 0u32..n {
+                let fx = (x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fy = (y.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fz = (z.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let r2 = fx * fx + fy * fy + fz * fz
+                let d = if r2 < 1.0 { std.f32.pow(1.0 - r2, power) } else { 0.0 }
+                vol.set(x, y, z, 0.0, 0.0, d, 1.0)
+            }
+        }
+    }
+    g.volume(vol, bloodshot.VolFormat3D.Rgba16Float)?
+}
+
+/// A cube spanning -1..1 for volumes (12 triangles).
+pub fn wl_volume_box() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-1.0, -1.0, -1.0), v(1.0, 1.0, 1.0), 1.0)
+    m
+}
+
+/// Material for a glow volume on `wl_volume_box()` scaled to `radius`: `radiance` is roughly
+/// what shows through the centre. No surface; stars show through.
+pub fn wl_halo_material(vol: bloodshot.VolId, radiance: bloodshot.V3, radius: f32) -> bloodshot.Material3D {
+    let m = std.num.max<f32>(1.0e-4, std.num.max<f32>(radiance.x, std.num.max<f32>(radiance.y, radiance.z)))
+    bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), ior: 1.0, transmission: 1.0
+        medium: bloodshot.Medium3D {
+            volume: vol, half_extent: v(1.0, 1.0, 1.0), majorant: 8.0 / radius
+            emit_color: radiance.mul(1.0 / m), emit_scale: m / radius
+        }
+    }
+}
+
+/// A light with no visible body that behaves like a distant one: a point light 400 units
+/// back along `dir` (direction of travel), sized to give `irradiance` at `at`.
+pub fn wl_far_light(mut s: bloodshot.Scene3D, card: bloodshot.MeshId, at: bloodshot.V3, dir: bloodshot.V3, irradiance: bloodshot.V3, reach: f32) {
+    let d = dir.unit()
+    s.point_light(card, bloodshot.PointLight3D {
+        position: at.sub(d.mul(reach)), intensity: irradiance.mul(reach * reach), softening2: 0.0001 * reach * reach, radius: reach * 0.02
+    })
+}

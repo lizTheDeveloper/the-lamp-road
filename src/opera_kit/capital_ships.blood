@@ -1,0 +1,938 @@
+/// Opera kit · capital ships, kitbashed from a seed.
+///
+/// Two factions that read apart in silhouette:
+///   Concord: angular dagger wedges, stepped armour tiers, a lit equatorial trench, a bridge
+///            tower, blue-white engines.
+///   Reach:   rounded whale hulls ringed with window bands, wide radiator sails glowing dull
+///            orange at the roots, warm engines.
+/// A ship is at most four instances: hull (panel + window textures, so the thousands of small
+/// lights are mip-filtered and never shimmer), engine glow, exhaust plume, and sails (Reach).
+/// Ships point along local +Z with +Y up; a class's `length` is in units.
+namespace bloodshot.opera_kit
+
+pub const FACTION_CONCORD: u32 = 0u32
+pub const FACTION_REACH: u32 = 1u32
+
+// A corner of the window map that is always dark: faces that must carry no lights point here.
+priv const DARK_U: f32 = 0.012
+priv const DARK_V: f32 = 0.988
+/// Window-map tiles per unit of hull.
+priv const UVK: f32 = 0.42
+
+priv fn dark_uv() -> bloodshot.UV3D { bloodshot.UV3D { u: DARK_U, v: DARK_V } }
+
+// ── Textures ────────────────────────────────────────────────────────────────
+
+priv fn hsh(seed: u32, a: u32, b: u32) -> f32 {
+    rnd(seed.to_u64(), a.to_u64(), b.to_u64())
+}
+
+@derive(Copy)
+priv struct WindowKernel {
+    priv seed: u32
+    /// 0 = window lights (emissive), 1 = panel tone (albedo).
+    priv kind: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for WindowKernel {
+    fn eval(k: WindowKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let row = y / 16u32
+        let ry = y % 16u32
+        let col = x / 8u32
+        let cx = x % 8u32
+        let dark_block = x < 40u32 && y < 40u32
+        let kind_r = hsh(k.seed, row, 9001u32)
+        if k.kind == 1u32 {
+            // Panels: tone per plate, dark seams between rows and at irregular joints.
+            let plate = hsh(k.seed + 7u32, row / 2u32, col / (3u32 + (hsh(k.seed, row / 2u32, 77u32) * 9.0).to_u32()))
+            let tone: f32 = 0.62 + 0.38 * plate
+            let seam = if ry == 0u32 || (cx == 0u32 && hsh(k.seed + 3u32, row, col) < 0.22) { 0.45 } else { 1.0 }
+            let t = if dark_block { 0.85 } else { tone * seam }
+            return bloodshot.Rgba2D { r: t, g: t, b: t, a: 1.0 }
+        }
+        if dark_block { return bloodshot.Rgba2D { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+        let lit: f32 = 0.0
+        let warm = hsh(k.seed + 5u32, row, col / 24u32) < 0.8
+        if kind_r < 0.22 {
+            lit = 0.0
+        } else if kind_r < 0.34 {
+            // A continuous light slit, in long runs.
+            if ry >= 7u32 && ry < 9u32 && hsh(k.seed + 1u32, row, col / 20u32) < 0.6 { lit = 0.9 }
+        } else {
+            let dens = hsh(k.seed + 2u32, row, col / 7u32)
+            let on = hsh(k.seed + 4u32, row, col) < dens * dens * 0.75
+            if on && cx >= 2u32 && cx < 6u32 && ry >= 5u32 && ry < 10u32 {
+                lit = 0.35 + 0.65 * hsh(k.seed + 6u32, row, col)
+            }
+        }
+        if warm {
+            bloodshot.Rgba2D { r: lit, g: lit * 0.80, b: lit * 0.52, a: 1.0 }
+        } else {
+            bloodshot.Rgba2D { r: lit * 0.62, g: lit * 0.84, b: lit, a: 1.0 }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct SailKernel { priv seed: u32 }
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for SailKernel {
+    fn eval(k: SailKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        // u (x) runs root to tip, v (y) along the chord. Heat falls off from the root in
+        // fine radiator channels.
+        let u = x.to_f32() / 255.0
+        let chan = y % 8u32
+        let line: f32 = if chan < 5u32 { 1.0 } else { 0.25 }
+        let wob = 0.75 + 0.25 * hsh(k.seed, y / 8u32, 3u32)
+        let heat = (std.f32.exp(-u * 4.2 / wob) + 0.010) * line
+        let band: f32 = if x % 32u32 < 2u32 { 0.3 } else { 1.0 }
+        let h = heat * band
+        bloodshot.Rgba2D { r: h, g: h * h * 0.55, b: h * h * h * 0.18, a: 1.0 }
+    }
+}
+
+@derive(Copy)
+priv struct FlameKernel { priv seed: u32 }
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for FlameKernel {
+    fn eval(k: FlameKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        // u (x) runs nozzle to tip: white-hot at the nozzle, falling away fast.
+        let u = x.to_f32() / 255.0
+        let streak = 0.85 + 0.15 * hsh(k.seed, y / 3u32, 5u32)
+        let h = std.f32.exp(-u * 5.0) * streak * (1.0 - u)
+        bloodshot.Rgba2D { r: h, g: h, b: h, a: 1.0 }
+    }
+}
+
+@derive(Copy)
+priv struct FireKernel { priv seed: u32 }
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for FireKernel {
+    fn eval(k: FireKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        // Equirect over a sphere, sampled in 3D so it wraps: bright veins over a dimmer, mottled body.
+        let lon = (x.to_f32() + 0.5) / 512.0 * TAU
+        let lat = (0.5 - (y.to_f32() + 0.5) / 256.0) * PI
+        let d = v(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), std.f32.cos(lat) * std.f32.sin(lon))
+        let nz = bloodshot.Noise { seed: k.seed }
+        let body = 0.5 + 0.5 * nz.fbm3(d.x * 2.2, d.y * 2.2, d.z * 2.2, 4u32)
+        let w = nz.fbm3(d.x * 3.0 + 9.0, d.y * 3.0, d.z * 3.0, 3u32)
+        let vein = 1.0 - (nz.fbm3(d.x * 4.5 + w, d.y * 4.5 + w, d.z * 4.5, 4u32)).abs() * 2.2
+        let vv = if vein < 0.0 { 0.0 } else { vein }
+        let h = sat(0.025 + 0.30 * body * body * body + 1.0 * vv * vv * vv)
+        // Hot veins go toward white, the body stays in the emission colour.
+        bloodshot.Rgba2D { r: h, g: h * (0.55 + 0.45 * h), b: h * (0.30 + 0.70 * h * h), a: 1.0 }
+    }
+}
+
+/// The maps every capital ship shares.
+@derive(Copy)
+pub struct ShipMaps {
+    /// Fire: veined, mottled emission for fireballs and wounds (equirect, wraps).
+    pub fire: bloodshot.Map3D
+    /// Exhaust flame: bright at u = 0 (nozzle), black at u = 1 (tip).
+    pub flame: bloodshot.Map3D
+    pub windows: bloodshot.Map3D
+    pub panels: bloodshot.Map3D
+    pub sail: bloodshot.Map3D
+}
+
+/// Bake the shared window, panel and radiator-sail maps once.
+pub fn build_ship_maps(mut g: bloodshot.Geometry3D, seed: u64) -> ShipMaps needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let s32 = (seed & 0xFFFFu64).to_u32()
+    let win = bloodshot.Color2D.bake_par(1024u32, 1024u32, WindowKernel { seed: s32, kind: 0u32 })
+    let pan = bloodshot.Color2D.bake_par(1024u32, 1024u32, WindowKernel { seed: s32, kind: 1u32 })
+    let sail = bloodshot.Color2D.bake_par(256u32, 256u32, SailKernel { seed: s32 })
+    let flame = bloodshot.Color2D.bake_par(256u32, 64u32, FlameKernel { seed: s32 })
+    let fire = bloodshot.Color2D.bake_par(512u32, 256u32, FireKernel { seed: s32 + 9u32 })
+    ShipMaps { fire: fire.upload_srgb(mut g)?, flame: flame.upload_srgb(mut g)?, windows: win.upload_srgb(mut g)?, panels: pan.upload_srgb(mut g)?, sail: sail.upload_srgb(mut g)? }
+}
+
+
+// ── Soft light: true emissive volumes (no surface, stars show through) ──────
+
+/// Shared glow volumes: a soft ball and a tapering plume, drawn on `box` (a -1..1 cube).
+/// Any volume on screen roughly doubles trace time, and overlapping boxes do not add: use sparingly.
+@derive(Copy)
+pub struct ShipGlow {
+    pub box: bloodshot.MeshId
+    /// Emission falls from the centre as (1 - r^2)^2.
+    pub ball: bloodshot.VolId
+    /// Brightest at the +Z face (the nozzle), tapering to nothing at -Z.
+    pub plume: bloodshot.VolId
+}
+
+/// Build the shared glow volumes once.
+pub fn build_ship_glow(mut g: bloodshot.Geometry3D) -> ShipGlow fails { bloodshot.Error } {
+    let n = 40u32
+    let ball = bloodshot.Vol3D.new(n, n, n)?
+    let plume = bloodshot.Vol3D.new(n, n, n)?
+    for z in 0u32..n {
+        for y in 0u32..n {
+            for x in 0u32..n {
+                let fx = (x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fy = (y.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fz = (z.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let r2 = fx * fx + fy * fy + fz * fz
+                let d = if r2 < 1.0 { (1.0 - r2) * (1.0 - r2) } else { 0.0 }
+                ball.set(x, y, z, 0.0, 0.0, d, 1.0)
+                // Plume: along = 0 at the nozzle (+Z face), 1 at the tip.
+                let along = (1.0 - fz) * 0.5
+                let rad = 0.92 - 0.55 * along
+                let q = (fx * fx + fy * fy) / (rad * rad)
+                let fall = (1.0 - along) * (1.0 - along)
+                let edge = step01(0.0, 0.06, along) * step01(0.0, 0.08, 1.0 - along)
+                let dp = if q < 1.0 { (1.0 - q) * (1.0 - q) * (0.15 + 0.85 * fall) * edge } else { 0.0 }
+                plume.set(x, y, z, 0.0, 0.0, dp, 1.0)
+            }
+        }
+    }
+    let box = bloodshot.Mesh3D {}
+    box.push_box(v(-1.0, -1.0, -1.0), v(1.0, 1.0, 1.0), 1.0)
+    ShipGlow {
+        box: g.add(box)
+        ball: g.volume(ball, bloodshot.VolFormat3D.Rgba16Float)?
+        plume: g.volume(plume, bloodshot.VolFormat3D.Rgba16Float)?
+    }
+}
+
+/// Material for a glow volume on the `box` mesh. `radiance` is roughly what you see through
+/// the middle; `radius` is the smallest world half-size of the box.
+pub fn ship_glow_material(vol: bloodshot.VolId, radiance: bloodshot.V3, radius: f32) -> bloodshot.Material3D {
+    let m = std.num.max<f32>(1.0e-4, std.num.max<f32>(radiance.x, std.num.max<f32>(radiance.y, radiance.z)))
+    bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), ior: 1.0, transmission: 1.0
+        medium: bloodshot.Medium3D {
+            volume: vol, half_extent: v(1.0, 1.0, 1.0), majorant: 8.0 / radius
+            emit_color: radiance.mul(1.0 / m), emit_scale: m / radius
+        }
+    }
+}
+
+/// Draw a soft ball of light of world radius `r` at `at`.
+pub fn draw_ship_halo(mut s: bloodshot.Scene3D, kit: ShipGlow, at: bloodshot.V3, r: f32, radiance: bloodshot.V3) {
+    s.instance(kit.box, bloodshot.Transform3D.at(at).scaled(r, r, r), ship_glow_material(kit.ball, radiance, r))
+}
+
+// ── Mesh pieces ─────────────────────────────────────────────────────────────
+
+/// A flat quad with its normal turned toward `hint`.
+priv fn quad(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3,
+             hint: bloodshot.V3, uvs: [bloodshot.UV3D; 4]) {
+    let n = c.sub(a).cross(d.sub(b))
+    if !(n.length() > 1.0e-12) { return }
+    if n.dot(hint) >= 0.0 {
+        m.push_quad_uv([a, b, c, d], uvs, n.unit())
+    } else {
+        m.push_quad_uv([d, c, b, a], [uvs[3], uvs[2], uvs[1], uvs[0]], n.unit().mul(-1.0))
+    }
+}
+
+priv fn tri(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, hint: bloodshot.V3) {
+    let n0 = b.sub(a).cross(c.sub(a))
+    if !(n0.length() > 1.0e-12) { return }
+    let flip = n0.dot(hint) < 0.0
+    let n = if flip { n0.unit().mul(-1.0) } else { n0.unit() }
+    let base = m.positions.len()
+    m.vertex(a, n, DARK_U, DARK_V)
+    m.vertex(b, n, DARK_U, DARK_V)
+    m.vertex(c, n, DARK_U, DARK_V)
+    if flip { m.triangle(base, base + 2u64, base + 1u64) } else { m.triangle(base, base + 1u64, base + 2u64) }
+}
+
+/// Point the UVs of every vertex from `from` on at the dark texel.
+priv fn darken(mut m: bloodshot.Mesh3D, from: u64) {
+    for i in from..m.uvs.len() { m.uvs[i] = dark_uv() }
+}
+
+/// A greeble box (no window lights) centred at `c`.
+priv fn gbox(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3) {
+    let from = m.uvs.len()
+    let h = size.mul(0.5)
+    m.push_box(c.sub(h), c.add(h), 1.0)
+    darken(mut m, from)
+}
+
+/// A box that does carry window lights on its sides.
+priv fn lbox(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3) {
+    let h = size.mul(0.5)
+    m.push_box(c.sub(h), c.add(h), UVK)
+}
+
+priv fn gtube(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32, segs: u64, cap: bool) {
+    let from = m.uvs.len()
+    m.push_tube(a, b, bloodshot.TubeOptions { r0, r1, segments: segs, cap })
+    darken(mut m, from)
+}
+
+priv fn gball(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3, sub: u32) {
+    let from = m.uvs.len()
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, sub), bloodshot.Transform3D.at(c).scaled(size.x, size.y, size.z))
+    darken(mut m, from)
+}
+
+/// An exhaust flame: a spindle from the nozzle at `base` back along -Z, `len` long, with
+/// UV u running nozzle (0) to tip (1) for the flame map.
+priv fn flame_cone(mut m: bloodshot.Mesh3D, base: bloodshot.V3, len: f32, r: f32) {
+    let segs = 12u64
+    let rings = 6u64
+    let b0 = m.positions.len()
+    for j in 0u64..(rings + 1u64) {
+        let u = j.to_f32() / rings.to_f32()
+        let prof = (1.0 - u) * (1.0 + 1.2 * u) * (1.0 - 0.5 * u)
+        for i in 0u64..(segs + 1u64) {
+            let a = TAU * i.to_f32() / segs.to_f32()
+            let d = v(std.f32.cos(a), std.f32.sin(a), 0.0)
+            m.vertex(base.add(d.mul(r * prof)).add(v(0.0, 0.0, -len * u)), d, u, i.to_f32() / segs.to_f32())
+        }
+    }
+    let row = segs + 1u64
+    for j in 0u64..rings {
+        for i in 0u64..segs {
+            let a = b0 + j * row + i
+            m.triangle(a, a + 1u64, a + row)
+            m.triangle(a + 1u64, a + row + 1u64, a + row)
+        }
+    }
+}
+
+/// A prism over a plan polygon (points use x and z), from `y0` to `y1`. The `y1` face is
+/// scaled by `s1` in x and toward `anchor_z` in z, which slopes the sides. Sides carry the
+/// window map when `lit`; caps never do. `u0` offsets the window pattern.
+priv fn prism(mut m: bloodshot.Mesh3D, poly: Vec<bloodshot.V3>, y0: f32, y1: f32, s1: f32, anchor_z: f32, lit: bool, u0: f32) {
+    let n = poly.len()
+    if n < 3u64 { return }
+    let cz: f32 = 0.0
+    for i in 0u64..n { cz = cz + poly[i].z }
+    cz = cz / n.to_f32()
+    let c0 = v(0.0, y0, cz)
+    let c1 = v(0.0, y1, anchor_z + (cz - anchor_z) * s1)
+    let run: f32 = u0
+    for i in 0u64..n {
+        let a = poly[i]
+        let b = poly[(i + 1u64) % n]
+        let a0 = v(a.x, y0, a.z)
+        let b0 = v(b.x, y0, b.z)
+        let a1 = v(a.x * s1, y1, anchor_z + (a.z - anchor_z) * s1)
+        let b1 = v(b.x * s1, y1, anchor_z + (b.z - anchor_z) * s1)
+        let len = b0.sub(a0).length()
+        let mid = a0.add(b0).mul(0.5)
+        let hint = v(mid.x, 0.0, mid.z - cz)
+        let uvs = if lit {
+            [bloodshot.UV3D { u: run * UVK, v: y0 * UVK }, bloodshot.UV3D { u: (run + len) * UVK, v: y0 * UVK },
+             bloodshot.UV3D { u: (run + len) * UVK, v: y1 * UVK }, bloodshot.UV3D { u: run * UVK, v: y1 * UVK }]
+        } else { [dark_uv(), dark_uv(), dark_uv(), dark_uv()] }
+        quad(mut m, a0, b0, b1, a1, hint, uvs)
+        run = run + len
+        // Caps as fans from the centre.
+        let up = v(0.0, 1.0, 0.0)
+        if y1 > y0 {
+            tri(mut m, c1, a1, b1, up)
+            tri(mut m, c0, a0, b0, up.mul(-1.0))
+        } else {
+            tri(mut m, c1, a1, b1, up.mul(-1.0))
+            tri(mut m, c0, a0, b0, up)
+        }
+    }
+}
+
+/// Scale a plan polygon: x by `sx`, z toward `anchor_z` by `sz`.
+priv fn plan_scaled(poly: Vec<bloodshot.V3>, sx: f32, sz: f32, anchor_z: f32) -> Vec<bloodshot.V3> {
+    let out: Vec<bloodshot.V3> = []
+    for i in 0u64..poly.len() {
+        let p = poly[i]
+        out.push(v(p.x * sx, 0.0, anchor_z + (p.z - anchor_z) * sz))
+    }
+    out
+}
+
+/// Half-width of a symmetric plan polygon at `z` (the right-hand side is the first half of the ring).
+priv fn plan_half_width(poly: Vec<bloodshot.V3>, z: f32) -> f32 {
+    let half = poly.len() / 2u64
+    let w: f32 = 0.0
+    for i in 0u64..(half - 1u64) {
+        let a = poly[i]
+        let b = poly[i + 1u64]
+        let lo = std.num.min<f32>(a.z, b.z)
+        let hi = std.num.max<f32>(a.z, b.z)
+        if z >= lo && z <= hi && hi - lo > 1.0e-6 {
+            let t = (z - a.z) / (b.z - a.z)
+            w = std.num.max<f32>(w, a.x + (b.x - a.x) * t)
+        }
+    }
+    w
+}
+
+// ── Classes ─────────────────────────────────────────────────────────────────
+
+/// What to build. Concord classes: frigate (length 5), cruiser (10), the flagship Verdict (30).
+@derive(Copy)
+pub struct ShipClass {
+    pub faction: u32 = 0u32
+    pub seed: u64 = 1u64
+    /// Bow to stern, in units.
+    pub length: f32 = 10.0
+    /// Beam as a fraction of length.
+    pub beam: f32 = 0.44
+    /// Number of stepped upper tiers (Concord) or radiator sail pairs (Reach).
+    pub tiers: u32 = 3u32
+    pub engines: u32 = 3u32
+    /// Greeble density, 0..1.5. The far LOD uses about 0.15.
+    pub detail: f32 = 1.0
+}
+
+pub fn ship_class_frigate(faction: u32, seed: u64) -> ShipClass {
+    ShipClass { faction, seed, length: 5.0, beam: if faction == FACTION_REACH { 0.30 } else { 0.38 }, tiers: 2u32, engines: 2u32, detail: 0.7 }
+}
+pub fn ship_class_cruiser(faction: u32, seed: u64) -> ShipClass {
+    ShipClass { faction, seed, length: 10.0, beam: if faction == FACTION_REACH { 0.34 } else { 0.44 }, tiers: 3u32, engines: 3u32, detail: 1.0 }
+}
+/// The Concord flagship: three times a cruiser, five engines, four tiers.
+pub fn ship_class_verdict(seed: u64) -> ShipClass {
+    ShipClass { faction: FACTION_CONCORD, seed, length: 30.0, beam: 0.40, tiers: 4u32, engines: 5u32, detail: 1.5 }
+}
+
+/// A built ship. `hull_far`/`glow_far` are the cheap LOD (2 instances).
+@derive(Copy)
+pub struct CapitalShip {
+    pub hull: bloodshot.MeshId
+    pub glow: bloodshot.MeshId
+    pub sails: bloodshot.MeshId
+    pub hull_far: bloodshot.MeshId
+    pub kit: ShipGlow
+    /// Exhaust flames, modelled from the nozzle plane (z = 0) back along -Z.
+    pub plume: bloodshot.MeshId
+    /// z of the nozzle plane in ship space.
+    pub aft_z: f32
+    pub maps: ShipMaps
+    pub faction: u32
+    pub length: f32
+    pub has_sails: bool
+}
+
+priv struct ShipParts {
+    priv hull: bloodshot.Mesh3D
+    priv glow: bloodshot.Mesh3D
+    priv plume: bloodshot.Mesh3D
+    priv sails: bloodshot.Mesh3D
+}
+
+priv fn concord_plan(l: f32, b: f32) -> Vec<bloodshot.V3> {
+    let hb = b * l * 0.5
+    let out: Vec<bloodshot.V3> = []
+    out.push(v(hb * 0.62, 0.0, -0.50 * l))
+    out.push(v(hb, 0.0, -0.42 * l))
+    out.push(v(hb, 0.0, -0.20 * l))
+    out.push(v(hb * 0.50, 0.0, 0.22 * l))
+    out.push(v(hb * 0.06, 0.0, 0.50 * l))
+    out.push(v(-hb * 0.06, 0.0, 0.50 * l))
+    out.push(v(-hb * 0.50, 0.0, 0.22 * l))
+    out.push(v(-hb, 0.0, -0.20 * l))
+    out.push(v(-hb, 0.0, -0.42 * l))
+    out.push(v(-hb * 0.62, 0.0, -0.50 * l))
+    out
+}
+
+/// Scatter greeble boxes over the top (or underside) of a tier.
+priv fn concord_greebles(mut m: bloodshot.Mesh3D, plan: Vec<bloodshot.V3>, y: f32, up: f32, l: f32, seed: u64, count: u64, big: f32) {
+    let z_lo: f32 = plan[0].z
+    let z_hi: f32 = plan[plan.len() / 2u64 - 1u64].z
+    for i in 0u64..count {
+        let z = rng(seed, i, 0u64, z_lo, z_hi)
+        let hw = plan_half_width(plan.clone(), z) * 0.92
+        let u = rnd(seed, i, 2u64)
+        // Three scales: a few blocks, more housings, a haze of small boxes.
+        let s = if u < 0.06 { big } else if u < 0.35 { big * 0.42 } else { big * 0.16 }
+        let sx = s * rng(seed, i, 3u64, 0.6, 2.2)
+        let sz = s * rng(seed, i, 4u64, 0.8, 3.5)
+        let sy = s * rng(seed, i, 5u64, 0.25, 0.9)
+        let x = sgn(seed, i, 1u64) * (hw - sx * 0.5)
+        if hw > sx * 0.7 && z + sz * 0.5 < z_hi && z - sz * 0.5 > z_lo {
+            let hw_end = plan_half_width(plan.clone(), z + sz * 0.5) * 0.95
+            if x.abs() + sx * 0.5 < hw_end {
+                if u < 0.06 && rnd(seed, i, 6u64) < 0.5 {
+                    lbox(mut m, v(x, y + up * sy * 0.5, z), v(sx, sy, sz))
+                } else {
+                    gbox(mut m, v(x, y + up * sy * 0.5, z), v(sx, sy, sz))
+                }
+            }
+        }
+    }
+    let _ = l
+}
+
+priv fn concord_parts(c: ShipClass) -> ShipParts {
+    let hull = bloodshot.Mesh3D {}
+    let glow = bloodshot.Mesh3D {}
+    let plume = bloodshot.Mesh3D {}
+    let l = c.length
+    let plan = concord_plan(l, c.beam)
+    let hb = c.beam * l * 0.5
+    let t = 0.0055 * l
+    let h1 = 0.034 * l
+    let stern = -0.47 * l
+    // Equatorial trench: a recessed band packed with lights.
+    prism(mut hull, plan_scaled(plan.clone(), 0.955, 0.985, stern), -t, t, 1.0, stern, true, 0.3)
+    // Upper and lower main slabs, sides sloped.
+    prism(mut hull, plan.clone(), t, h1, 0.90, stern, true, 1.7)
+    prism(mut hull, plan.clone(), -t, -h1 * 0.85, 0.84, stern, true, 4.1)
+    // Stepped upper tiers.
+    let y: f32 = h1
+    let sx: f32 = 0.90
+    let sz: f32 = 0.90
+    let n_g = (1500.0 * c.detail).to_u64()
+    concord_greebles(mut hull, plan_scaled(plan.clone(), 0.90, 0.90, stern), y, 1.0, l, c.seed + 10u64, n_g, 0.020 * l)
+    for k in 0u32..c.tiers {
+        let kx = sx * (0.66 - 0.06 * k.to_f32())
+        let kz = sz * (0.74 - 0.10 * k.to_f32())
+        let th = l * (0.020 - 0.003 * k.to_f32())
+        let tp = plan_scaled(plan.clone(), kx, kz, stern)
+        prism(mut hull, tp.clone(), y, y + th, 0.93, stern, true, 2.3 + k.to_f32() * 3.1)
+        y = y + th
+        sx = kx
+        sz = kz
+        concord_greebles(mut hull, plan_scaled(tp, 0.93, 0.93, stern), y, 1.0, l, c.seed + 20u64 + k.to_u64(), n_g / (k.to_u64() + 2u64), 0.016 * l)
+    }
+    // Keel tiers below.
+    let kp = plan_scaled(plan.clone(), 0.84 * 0.55, 0.84 * 0.66, stern)
+    prism(mut hull, kp.clone(), -h1 * 0.85, -h1 * 0.85 - 0.026 * l, 0.70, stern, true, 6.6)
+    concord_greebles(mut hull, plan_scaled(plan.clone(), 0.84, 0.84, stern), -h1 * 0.85, -1.0, l, c.seed + 40u64, n_g / 2u64, 0.018 * l)
+    // Dorsal spine and bridge tower.
+    let bz = -0.34 * l
+    let top_nose = stern + (0.5 * l - stern) * sz
+    let spine_len = (top_nose - stern) * 0.80
+    gbox(mut hull, v(0.0, y + 0.003 * l, stern + spine_len * 0.5 + 0.02 * l), v(0.010 * l, 0.006 * l, spine_len))
+    lbox(mut hull, v(0.0, y + 0.022 * l, bz), v(0.045 * l, 0.044 * l, 0.060 * l))
+    lbox(mut hull, v(0.0, y + 0.052 * l, bz + 0.004 * l), v(0.150 * l, 0.018 * l, 0.036 * l))
+    gbox(mut hull, v(0.0, y + 0.064 * l, bz), v(0.060 * l, 0.008 * l, 0.022 * l))
+    gball(mut hull, v(0.062 * l, y + 0.068 * l, bz), v(0.011 * l, 0.011 * l, 0.011 * l), 1u32)
+    gball(mut hull, v(-0.062 * l, y + 0.068 * l, bz), v(0.011 * l, 0.011 * l, 0.011 * l), 1u32)
+    gtube(mut hull, v(0.0, y + 0.066 * l, bz - 0.008 * l), v(0.0, y + 0.105 * l, bz - 0.014 * l), 0.0016 * l, 0.0006 * l, 5u64, false)
+    // Turret batteries along both shoulders.
+    let n_t = (10.0 * c.detail + 2.0).to_u64()
+    for i in 0u64..n_t {
+        let z = (-0.36 + 0.50 * (i.to_f32() + 0.5) / n_t.to_f32()) * l
+        let hw = plan_half_width(plan_scaled(plan.clone(), 0.90, 0.90, stern), z) - 0.022 * l
+        let side: [f32; 2] = [-1.0, 1.0]
+        for j in 0u64..2u64 {
+            let x = side[j] * hw
+            gbox(mut hull, v(x, h1 + 0.005 * l, z), v(0.016 * l, 0.010 * l, 0.020 * l))
+            gtube(mut hull, v(x - 0.003 * l, h1 + 0.008 * l, z), v(x - 0.003 * l, h1 + 0.011 * l, z + 0.030 * l), 0.0012 * l, 0.0012 * l, 5u64, true)
+            gtube(mut hull, v(x + 0.003 * l, h1 + 0.008 * l, z), v(x + 0.003 * l, h1 + 0.011 * l, z + 0.030 * l), 0.0012 * l, 0.0012 * l, 5u64, true)
+        }
+    }
+    // Vertical ribs along the main slab sides give the edge a rhythm.
+    let n_r = (120.0 * c.detail).to_u64()
+    for i in 0u64..n_r {
+        let z = (-0.41 + 0.86 * i.to_f32() / std.num.max<f32>(n_r.to_f32(), 1.0)) * l
+        let hw0 = plan_half_width(plan.clone(), z)
+        if hw0 > 0.01 * l {
+            let rh = (h1 - t) * (if i % 4u64 == 0u64 { 1.0 } else { 0.55 })
+            gbox(mut hull, v(hw0 * 0.972, t + rh * 0.5, z), v(0.0034 * l, rh, 0.0022 * l))
+            gbox(mut hull, v(-hw0 * 0.972, t + rh * 0.5, z), v(0.0034 * l, rh, 0.0022 * l))
+        }
+    }
+    // Engine block and nozzles.
+    let ne = c.engines
+    let block_w = hb * 1.16
+    gbox(mut hull, v(0.0, 0.0, -0.512 * l), v(block_w, h1 * 1.5, 0.030 * l))
+    let rn = std.num.min<f32>(block_w / (ne.to_f32() * 2.3), h1 * 0.9)
+    for i in 0u32..ne {
+        let x = (i.to_f32() - (ne.to_f32() - 1.0) * 0.5) * (block_w / ne.to_f32())
+        let big: f32 = if i == ne / 2u32 && (ne % 2u32) == 1u32 { 1.25 } else { 1.0 }
+        let r = rn * big
+        let z0 = -0.525 * l
+        let z1 = z0 - 0.034 * l
+        gtube(mut hull, v(x, 0.0, z0), v(x, 0.0, z1), r * 0.72, r, 20u64, false)
+        gtube(mut hull, v(x, 0.0, z0 + 0.01 * l), v(x, 0.0, z1 + 0.002 * l), r * 0.70, r * 0.97, 20u64, false)
+        glow.push_tube(v(x, 0.0, z0 - 0.004 * l), v(x, 0.0, z0 - 0.008 * l), bloodshot.TubeOptions { r0: r * 0.78, r1: r * 0.80, segments: 20u64, cap: true })
+        flame_cone(mut plume, v(x, 0.0, -0.006 * l), 0.34 * l * big, r * 0.74)
+    }
+    // Running lights: nose, shoulders, bridge.
+    let rl = 0.0030 * l
+    glow.push_mesh(bloodshot.Mesh3D.octahedron(rl), bloodshot.Transform3D.at(v(0.0, t * 2.0, 0.502 * l)))
+    glow.push_mesh(bloodshot.Mesh3D.octahedron(rl), bloodshot.Transform3D.at(v(hb * 1.01, 0.0, -0.31 * l)))
+    glow.push_mesh(bloodshot.Mesh3D.octahedron(rl), bloodshot.Transform3D.at(v(-hb * 1.01, 0.0, -0.31 * l)))
+    glow.push_mesh(bloodshot.Mesh3D.octahedron(rl), bloodshot.Transform3D.at(v(0.0, y + 0.107 * l, bz - 0.014 * l)))
+    ShipParts { hull, glow, plume, sails: bloodshot.Mesh3D {} }
+}
+
+// ── Reach ───────────────────────────────────────────────────────────────────
+
+priv const REACH_PROFILE: [f32; 26] = [
+    0.500, 0.000, 0.485, 0.075, 0.440, 0.170, 0.360, 0.265, 0.240, 0.340, 0.080, 0.372, -0.080, 0.360,
+    -0.220, 0.300, -0.330, 0.215, -0.400, 0.165, -0.455, 0.150, -0.490, 0.110, -0.500, 0.000
+]
+
+priv fn reach_radius(zn: f32) -> f32 {
+    for i in 0u64..12u64 {
+        let z0 = REACH_PROFILE[i * 2u64]
+        let z1 = REACH_PROFILE[i * 2u64 + 2u64]
+        if zn <= z0 && zn >= z1 {
+            let t = (zn - z0) / (z1 - z0)
+            let ts = t * t * (3.0 - 2.0 * t)
+            return REACH_PROFILE[i * 2u64 + 1u64] + (REACH_PROFILE[i * 2u64 + 3u64] - REACH_PROFILE[i * 2u64 + 1u64]) * (0.5 * t + 0.5 * ts)
+        }
+    }
+    0.0
+}
+
+/// A body of revolution about Z, squashed in x/y, centred at `c`. `zs` runs nose to tail in
+/// units of `len`; `rad` scales the profile radius. Ribs step the radius out at intervals.
+priv fn reach_body(mut m: bloodshot.Mesh3D, c: bloodshot.V3, len: f32, rad: f32, sx: f32, sy: f32, rings: u64, segs: u64, ribs: f32, lit: bool) {
+    let base = m.positions.len()
+    let circ = TAU * rad * 0.36
+    let ku = std.num.max<f32>(1.0, std.f32.round(circ * UVK))
+    for j in 0u64..(rings + 1u64) {
+        let zn = 0.5 - j.to_f32() / rings.to_f32()
+        let rib: f32 = if ribs > 0.0 && (zn * ribs + 100.0) % 1.0 < 0.16 && zn.abs() < 0.44 { 1.035 } else { 1.0 }
+        let r = reach_radius(zn) * rad * rib
+        let r2 = reach_radius(zn - 0.01) * rad
+        let r1 = reach_radius(zn + 0.01) * rad
+        let slope = (r2 - r1) / (0.02 * len)
+        for i in 0u64..(segs + 1u64) {
+            let a = TAU * i.to_f32() / segs.to_f32()
+            let ca = std.f32.cos(a)
+            let sa = std.f32.sin(a)
+            let p = v(c.x + r * ca * sx, c.y + r * sa * sy, c.z + zn * len)
+            let nrm = v(ca / sx, sa / sy, slope).unit()
+            if lit {
+                m.vertex(p, nrm, ku * i.to_f32() / segs.to_f32(), (c.z + zn * len) * UVK)
+            } else {
+                m.vertex(p, nrm, DARK_U, DARK_V)
+            }
+        }
+    }
+    let row = segs + 1u64
+    for j in 0u64..rings {
+        for i in 0u64..segs {
+            let a = base + j * row + i
+            m.triangle(a, a + row, a + 1u64)
+            m.triangle(a + 1u64, a + row, a + row + 1u64)
+        }
+    }
+}
+
+/// One radiator sail: a thin swept plate from a root chord on the hull out to a tip.
+/// UV u runs root (0) to tip (1) for the heat map.
+priv fn reach_sail(mut hull: bloodshot.Mesh3D, mut sails: bloodshot.Mesh3D, root_a: bloodshot.V3, root_b: bloodshot.V3,
+                   tip_a: bloodshot.V3, tip_b: bloodshot.V3, thick: f32, ribs: u64) {
+    let nrm = root_b.sub(root_a).cross(tip_a.sub(root_a)).unit()
+    let off = nrm.mul(thick * 0.5)
+    let u00 = bloodshot.UV3D { u: 0.0, v: 0.0 }
+    let u01 = bloodshot.UV3D { u: 0.0, v: 1.0 }
+    let u10 = bloodshot.UV3D { u: 1.0, v: 0.0 }
+    let u11 = bloodshot.UV3D { u: 1.0, v: 1.0 }
+    quad(mut sails, root_a.add(off), root_b.add(off), tip_b.add(off), tip_a.add(off), nrm, [u00, u01, u11, u10])
+    quad(mut sails, root_a.sub(off), root_b.sub(off), tip_b.sub(off), tip_a.sub(off), nrm.mul(-1.0), [u00, u01, u11, u10])
+    // Frame: leading and trailing spars, tip bar, and ribs across the span (hull material).
+    let r = thick * 1.6
+    gtube(mut hull, root_a, tip_a, r * 1.3, r * 0.7, 6u64, true)
+    gtube(mut hull, root_b, tip_b, r * 1.3, r * 0.7, 6u64, true)
+    gtube(mut hull, tip_a, tip_b, r * 0.7, r * 0.7, 6u64, true)
+    for i in 1u64..ribs {
+        let f = i.to_f32() / ribs.to_f32()
+        let a = root_a.add(tip_a.sub(root_a).mul(f))
+        let b = root_b.add(tip_b.sub(root_b).mul(f))
+        gtube(mut hull, a, b, r * 0.5, r * 0.5, 4u64, false)
+    }
+}
+
+priv fn reach_parts(c: ShipClass) -> ShipParts {
+    let hull = bloodshot.Mesh3D {}
+    let glow = bloodshot.Mesh3D {}
+    let plume = bloodshot.Mesh3D {}
+    let sails = bloodshot.Mesh3D {}
+    let l = c.length
+    let rad = c.beam * l / 0.72
+    let sy: f32 = 0.66
+    let hi = c.detail > 0.4
+    reach_body(mut hull, v(0.0, 0.0, 0.0), l, rad, 1.0, sy, if hi { 96u64 } else { 28u64 }, if hi { 72u64 } else { 20u64 }, 9.0, true)
+    // Dorsal hump and ventral pod.
+    reach_body(mut hull, v(0.0, rad * 0.20, -0.06 * l), l * 0.52, rad * 0.62, 0.8, 0.62, if hi { 40u64 } else { 12u64 }, if hi { 40u64 } else { 12u64 }, 6.0, true)
+    reach_body(mut hull, v(0.0, -rad * 0.17, 0.08 * l), l * 0.40, rad * 0.46, 0.9, 0.55, if hi { 32u64 } else { 10u64 }, if hi { 32u64 } else { 12u64 }, 0.0, true)
+    // Blisters over the back.
+    let nb = (420.0 * c.detail).to_u64()
+    for i in 0u64..nb {
+        let zn = rng(c.seed + 60u64, i, 0u64, -0.40, 0.40)
+        let a = rng(c.seed + 60u64, i, 1u64, 0.0, TAU)
+        let r = reach_radius(zn) * rad
+        let s = l * (0.0025 + 0.008 * rnd(c.seed + 60u64, i, 2u64) * rnd(c.seed + 60u64, i, 3u64) * rnd(c.seed + 60u64, i, 4u64))
+        gball(mut hull, v(r * std.f32.cos(a), r * std.f32.sin(a) * sy, zn * l), v(s * 1.6, s, s * 2.2), 1u32)
+    }
+    // Radiator sails: each is a fan of long narrow vanes on a boom, swept back; the first
+    // pair is lateral and widest.
+    let pairs = std.num.max<u32>(c.tiers, 1u32)
+    for k in 0u32..pairs {
+        let ang: f32 = if k == 0u32 { 0.06 } else if k == 1u32 { 0.95 } else if k == 2u32 { -0.85 } else { 1.45 }
+        let span = l * (if k == 0u32 { 0.64 } else { 0.42 })
+        let zr0 = l * (0.16 - 0.04 * k.to_f32())
+        let vanes: u64 = if k == 0u32 { 6u64 } else { 4u64 }
+        let pitch = l * 0.058
+        let sweep = l * 0.30
+        let side: [f32; 2] = [1.0, -1.0]
+        for j in 0u64..2u64 {
+            let dx = std.f32.cos(ang) * side[j]
+            let dy = std.f32.sin(ang)
+            let first = v(0.0, 0.0, 0.0)
+            let last = v(0.0, 0.0, 0.0)
+            for q in 0u64..vanes {
+                let za = zr0 - pitch * q.to_f32()
+                let zb = za - pitch * 0.74
+                let ra = reach_radius(za / l) * rad * 0.80
+                let rb = reach_radius(zb / l) * rad * 0.80
+                // Outer vanes are shorter, so the tip line curves like a wing.
+                let f = (q.to_f32() + 0.5) / vanes.to_f32()
+                let sp = span * (0.55 + 0.45 * std.f32.sin(f * PI))
+                let a0 = v(dx * ra, dy * ra * sy, za)
+                let b0 = v(dx * rb, dy * rb * sy, zb)
+                let a1 = v(dx * (ra + sp), dy * (ra * sy + sp), za - sweep * sp / span)
+                let b1 = v(dx * (ra + sp), dy * (ra * sy + sp), zb - sweep * sp / span)
+                reach_sail(mut hull, mut sails, a0, b0, a1, b1, 0.0016 * l, if hi { 14u64 } else { 3u64 })
+                if q == 0u64 { first = a1 }
+                last = b1
+            }
+            gtube(mut hull, first, last, 0.0020 * l, 0.0020 * l, 5u64, true)
+        }
+    }
+    // Engine nacelles on a ring around the tail.
+    let ne = std.num.max<u32>(c.engines, 2u32)
+    for i in 0u32..ne {
+        let a = TAU * (i.to_f32() + 0.5) / ne.to_f32()
+        let rr = rad * 0.30
+        let cx = rr * std.f32.cos(a)
+        let cy = rr * std.f32.sin(a) * sy
+        let cz = -0.43 * l
+        let nl = 0.20 * l
+        let nr = 0.19 * rad
+        reach_body(mut hull, v(cx, cy, cz), nl, nr / 0.36 * 0.5, 1.0, 1.0, if hi { 20u64 } else { 8u64 }, if hi { 20u64 } else { 10u64 }, 0.0, false)
+        gtube(mut hull, v(cx * 0.3, cy * 0.3, cz + 0.03 * l), v(cx, cy, cz), nr * 0.20, nr * 0.16, 6u64, false)
+        let zt = cz - nl * 0.47
+        gtube(mut hull, v(cx, cy, zt + 0.02 * l), v(cx, cy, zt - 0.012 * l), nr * 0.40, nr * 0.52, 16u64, false)
+        glow.push_tube(v(cx, cy, zt), v(cx, cy, zt - 0.004 * l), bloodshot.TubeOptions { r0: nr * 0.40, r1: nr * 0.42, segments: 16u64, cap: true })
+        flame_cone(mut plume, v(cx, cy, -0.004 * l), 0.28 * l, nr * 0.40)
+    }
+    // Running lights at the lateral sail tips and nose.
+    let rl = 0.0032 * l
+    glow.push_mesh(bloodshot.Mesh3D.octahedron(rl), bloodshot.Transform3D.at(v(0.0, 0.0, 0.503 * l)))
+    ShipParts { hull, glow, plume, sails }
+}
+
+priv fn ship_parts(c: ShipClass) -> ShipParts {
+    if c.faction == FACTION_REACH { reach_parts(c) } else { concord_parts(c) }
+}
+
+/// Build one ship class: near LOD (hull, engine glow, sails) and a far-LOD hull. `kit` holds
+/// the shared glow volumes (lamp halo).
+pub fn build_capital_ship(mut g: bloodshot.Geometry3D, c: ShipClass, maps: ShipMaps, kit: ShipGlow) -> CapitalShip {
+    let near = ship_parts(c)
+    let far = ship_parts(ShipClass { detail: 0.12, ..c })
+    let has_sails = c.faction == FACTION_REACH
+    let hull = g.add(near.hull)
+    let glow = g.add(near.glow)
+    let sails = if has_sails { g.add(near.sails) } else { hull }
+    let far_hull = bloodshot.Mesh3D {}
+    far_hull.push_mesh(far.hull, bloodshot.Transform3D {})
+    let aft_z = if has_sails { (-0.43 - 0.20 * 0.47) * c.length } else { -0.525 * c.length }
+    CapitalShip { hull, glow, sails, hull_far: g.add(far_hull), kit, plume: g.add(near.plume), aft_z, maps, faction: c.faction, length: c.length, has_sails }
+}
+
+// ── Draw ────────────────────────────────────────────────────────────────────
+
+/// Per-frame ship state.
+@derive(Copy)
+pub struct ShipParams {
+    /// Where, which way and how big (uniform scale only).
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Engine throttle 0..1: glow and plume length.
+    pub engine: f32 = 0.8
+    /// Window light level, 0 = dark ship.
+    pub windows: f32 = 1.0
+    /// 0..1: the ship as a lamp (drive held open): a soft white-gold halo swells around it.
+    pub lamp: f32 = 0.0
+    /// Cheap LOD: hull without greebles, no plume (2 instances, 3 with sails).
+    pub far: bool = false
+    /// Radiator heat (Reach sails), 0..1.
+    pub heat: f32 = 1.0
+}
+
+priv fn engine_color(faction: u32) -> bloodshot.V3 {
+    if faction == FACTION_REACH { v(1.0, 0.42, 0.12) } else { v(0.45, 0.70, 1.0) }
+}
+
+/// The hull material of a faction with window lights at `windows`.
+pub fn ship_hull_material(ship: CapitalShip, windows: f32) -> bloodshot.Material3D {
+    if ship.faction == FACTION_REACH {
+        bloodshot.Material3D {
+            albedo: v(0.30, 0.25, 0.20), roughness: 0.50, metallic: 0.3
+            albedo_map: ship.maps.panels, emissive_map: ship.maps.windows
+            emission: v(1.0, 0.86, 0.70).mul(4.0 * windows)
+        }
+    } else {
+        bloodshot.Material3D {
+            albedo: v(0.22, 0.24, 0.28), roughness: 0.40, metallic: 0.5
+            albedo_map: ship.maps.panels, emissive_map: ship.maps.windows
+            emission: v(1.0, 0.95, 0.88).mul(4.0 * windows)
+        }
+    }
+}
+
+/// Draw one capital ship: 3–4 instances near, 2–3 far, plus one when `lamp > 0`.
+pub fn draw_capital_ship(mut s: bloodshot.Scene3D, t: f32, ship: CapitalShip, o: ShipParams) {
+    let scale = std.num.max<f32>(o.place.x.length(), 1.0e-4)
+    let ec = engine_color(ship.faction)
+    let flick = 1.0 + 0.04 * std.f32.sin(t * 7.0 + ship.length)
+    s.instance(if o.far { ship.hull_far } else { ship.hull }, o.place, ship_hull_material(ship, o.windows * (if o.far { 0.45 } else { 1.0 })))
+    if ship.has_sails {
+        s.instance(ship.sails, o.place, bloodshot.Material3D {
+            albedo: v(0.10, 0.085, 0.075), roughness: 0.45, metallic: 0.7
+            emissive_map: ship.maps.sail, emission: v(1.0, 0.36, 0.10).mul((if o.far { 0.5 } else { 1.5 }) * o.heat)
+        })
+    }
+    s.instance(ship.glow, o.place, glow(ec.mul(9.0 * o.engine * flick + 0.6)))
+    if !o.far && o.engine > 0.01 {
+        // Flames: emissive spindles with a nozzle-to-tip gradient; bloom does the rest.
+        let k = 0.25 + 0.75 * o.engine * flick
+        let xf = o.place.compose(bloodshot.Transform3D.at(v(0.0, 0.0, ship.aft_z)).scaled(1.0, 1.0, k))
+        s.instance(ship.plume, xf, bloodshot.Material3D {
+            albedo: v(0.0, 0.0, 0.0), roughness: 1.0, emissive_map: ship.maps.flame
+            emission: vmix(ec, v(1.0, 1.0, 1.0), 0.12).mul(7.0 * o.engine)
+        })
+    }
+    if o.lamp > 0.001 {
+        // The drive held open: the nozzles burn white-gold inside one soft halo. The halo is a
+        // volume: view it from outside (it fogs the frame if the camera sits inside it).
+        s.instance(ship.glow, o.place.compose(bloodshot.Transform3D.at(v(0.0, 0.0, -0.004 * ship.length))), glow(v(1.0, 0.84, 0.52).mul(14.0 * o.lamp)))
+        let r = ship.length * scale * (0.34 + 0.30 * o.lamp)
+        draw_ship_halo(mut s, ship.kit, o.place.point(v(0.0, 0.0, -0.30 * ship.length)), r, v(1.0, 0.68, 0.28).mul(0.34 * o.lamp * o.lamp))
+    }
+}
+
+/// The star's key light. `dir` is the direction the light travels; `color` is irradiance.
+@derive(Copy)
+pub struct KeyLight {
+    pub dir: bloodshot.V3 = bloodshot.V3 { x: -0.5, y: -0.45, z: -0.6 }
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 4.0, y: 3.9, z: 3.7 }
+}
+
+/// Add the key light to an open exposure (once per frame). `dim` 0..1 walks the star from
+/// white through amber to deep red to nothing, as the dark closes over it.
+pub fn draw_key_light(mut s: bloodshot.Scene3D, card: bloodshot.MeshId, key: KeyLight, dim: f32) {
+    let c = key_light_color(key, dim)
+    if c.x + c.y + c.z > 1.0e-4 {
+        s.directional(card, key.dir.unit(), 0.6, c)
+    }
+}
+
+/// The key colour at `dim`: 0 full white, 0.4 amber, 0.75 deep red, 1 black.
+pub fn key_light_color(key: KeyLight, dim: f32) -> bloodshot.V3 {
+    let d = sat(dim)
+    let amber = v(1.0, 0.55, 0.20)
+    let red = v(0.75, 0.10, 0.03)
+    let tint = if d < 0.4 { vmix(v(1.0, 1.0, 1.0), amber, d / 0.4) } else { vmix(amber, red, sat((d - 0.4) / 0.35)) }
+    let level = (1.0 - 0.72 * step01(0.0, 0.75, d)) * (1.0 - step01(0.75, 1.0, d))
+    vmul(key.color, tint).mul(level)
+}
+
+// ── A ship broken in two ────────────────────────────────────────────────────
+
+priv fn tear(x: f32, y: f32, seed: f32, amp: f32) -> f32 {
+    amp * (std.f32.sin(x * 7.3 + seed) + std.f32.sin(y * 11.1 + 1.3 * seed) + 0.6 * std.f32.sin((x + y) * 23.0 + seed)) / 2.6
+}
+
+/// Keep the part of `src` in front of (`front`) or behind the plane z = `zc`; vertices made
+/// on the cut are pushed along z by a seeded tear so the two halves share a jagged edge.
+priv fn clip_z(src: bloodshot.Mesh3D, zc: f32, front: bool, seed: f32, amp: f32) -> bloodshot.Mesh3D {
+    let out = bloodshot.Mesh3D {}
+    let sg: f32 = if front { 1.0 } else { -1.0 }
+    let nt = src.indices.len() / 3u64
+    for ti in 0u64..nt {
+        let i0 = src.indices[ti * 3u64].to_u64()
+        let i1 = src.indices[ti * 3u64 + 1u64].to_u64()
+        let i2 = src.indices[ti * 3u64 + 2u64].to_u64()
+        let ids: [u64; 3] = [i0, i1, i2]
+        let d0 = (src.positions[i0].z - zc) * sg
+        let d1 = (src.positions[i1].z - zc) * sg
+        let d2 = (src.positions[i2].z - zc) * sg
+        let ds: [f32; 3] = [d0, d1, d2]
+        if d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0 {
+            let base = out.positions.len()
+            for k in 0u64..3u64 {
+                let uv = src.uvs[ids[k]]
+                out.vertex(src.positions[ids[k]], src.normals[ids[k]], uv.u, uv.v)
+            }
+            out.triangle(base, base + 1u64, base + 2u64)
+        } else if d0 >= 0.0 || d1 >= 0.0 || d2 >= 0.0 {
+            let base = out.positions.len()
+            let cnt: u64 = 0u64
+            for k in 0u64..3u64 {
+                let a = ids[k]
+                let b = ids[(k + 1u64) % 3u64]
+                let da = ds[k]
+                let db = ds[(k + 1u64) % 3u64]
+                if da >= 0.0 {
+                    let uv = src.uvs[a]
+                    out.vertex(src.positions[a], src.normals[a], uv.u, uv.v)
+                    cnt = cnt + 1u64
+                }
+                if (da >= 0.0) != (db >= 0.0) {
+                    let f = da / (da - db)
+                    let pa = src.positions[a]
+                    let pb = src.positions[b]
+                    let p = pa.add(pb.sub(pa).mul(f))
+                    let ua = src.uvs[a]
+                    let ub = src.uvs[b]
+                    out.vertex(v(p.x, p.y, zc + tear(p.x, p.y, seed, amp)), src.normals[a], ua.u + (ub.u - ua.u) * f, ua.v + (ub.v - ua.v) * f)
+                    cnt = cnt + 1u64
+                }
+            }
+            if cnt >= 3u64 { out.triangle(base, base + 1u64, base + 2u64) }
+            if cnt >= 4u64 { out.triangle(base, base + 2u64, base + 3u64) }
+        }
+    }
+    out
+}
+
+/// A capital ship cut in two at `cut` (fraction of length from the stern, 0..1), with the
+/// exposed decks as a glowing lattice.
+@derive(Copy)
+pub struct BrokenShip {
+    pub fore: bloodshot.MeshId
+    pub aft: bloodshot.MeshId
+    pub aft_glow: bloodshot.MeshId
+    /// The lattice of lit decks seen in the wound; drawn once per half.
+    pub wound: bloodshot.MeshId
+    pub ship: CapitalShip
+    /// z of the cut in ship space.
+    pub cut_z: f32
+}
+
+/// Build the two halves of a ship of class `c` for `draw_broken_ship`.
+pub fn build_broken_ship(mut g: bloodshot.Geometry3D, c: ShipClass, maps: ShipMaps, kit: ShipGlow, cut: f32) -> BrokenShip {
+    let parts = ship_parts(c)
+    let l = c.length
+    let zc = (cut - 0.5) * l
+    let amp = 0.018 * l
+    let sd = (c.seed % 97u64).to_f32()
+    let fore = clip_z(parts.hull, zc, true, sd, amp)
+    let aft = clip_z(parts.hull, zc, false, sd, amp)
+    // Exposed decks: plates and bulkheads just inside the hull at the cut.
+    let wound = bloodshot.Mesh3D {}
+    let hw = if c.faction == FACTION_REACH { reach_radius(zc / l) * c.beam * l / 0.72 * 0.9 } else { plan_half_width(concord_plan(l, c.beam), zc) * 0.88 }
+    let hh = if c.faction == FACTION_REACH { hw * 0.6 } else { 0.05 * l }
+    let decks = 9u64
+    for i in 0u64..decks {
+        let y = -hh + 2.0 * hh * (i.to_f32() + 0.5) / decks.to_f32()
+        let w = if c.faction == FACTION_REACH { hw * std.f32.sqrt(std.num.max<f32>(0.05, 1.0 - (y / hh) * (y / hh))) } else { hw * (1.0 - 0.5 * (y.abs() / hh)) }
+        let h = wound.uvs.len()
+        wound.push_box(v(-w, y - 0.0012 * l, zc - 0.03 * l), v(w, y + 0.0012 * l, zc + 0.03 * l), 1.0)
+        let _ = h
+    }
+    let walls = 14u64
+    for i in 0u64..walls {
+        let x = -hw + 2.0 * hw * (i.to_f32() + 0.5) / walls.to_f32()
+        let hgt = hh * (1.0 - 0.6 * (x.abs() / hw))
+        wound.push_box(v(x - 0.0012 * l, -hgt, zc - 0.03 * l), v(x + 0.0012 * l, hgt, zc + 0.03 * l), 1.0)
+    }
+    let ship = build_capital_ship(mut g, c, maps, kit)
+    BrokenShip { fore: g.add(fore), aft: g.add(aft), aft_glow: ship.glow, wound: g.add(wound), ship, cut_z: zc }
+}

@@ -1,0 +1,443 @@
+/// The scale zoom: the universe down to the recorder (a1s1) and one lit room out to the universe
+/// (a5s6), after `flagship/everything.blood`: the camera stands still in a normalized frame, the
+/// frame's width in metres is the clock, and each level of the structure is a mesh baked in its
+/// own unit, drawn at `unit / width` and faded in and out in log scale.
+namespace bloodshot.opera
+
+priv fn zr(level: u64, i: u64, k: u64) -> f32 { bloodshot.opera_kit.rnd(level, i, k) }
+priv fn zs(level: u64, i: u64, k: u64) -> f32 { bloodshot.opera_kit.sgn(level, i, k) }
+
+/// One level of the zoom: a cloud of lights about 100 units across, `10^lg_unit` metres a unit.
+@derive(Copy)
+pub struct ZoomLevel {
+    pub mesh: bloodshot.MeshId
+    pub lg_unit: f32
+    pub tint: bloodshot.V3
+    /// Turn about +Y per decade of zoom, so neighbouring levels do not line up.
+    pub twist: f32 = 0.0
+    /// The plunge fades the level out as the frame narrows from `10^full` to `10^gone` units wide.
+    /// At `gone` its largest lights are still only a few pixels across. The web goes early: it is
+    /// 116 units across, so below 2.05 its rim passes the lens.
+    pub full: f32 = 2.3
+    pub gone: f32 = 1.5
+}
+
+pub const ZOOM_LEVELS: u64 = 21u64
+/// The levels both zooms draw; the plunge (a1s1) adds the rest, which sit between them.
+pub const ZOOM_MAIN: u64 = 14u64
+
+/// Meshes the zoom, the star map and the recorder need.
+@derive(Copy)
+pub struct Zoom {
+    pub cube: bloodshot.MeshId
+    /// Radius 1, from z = 0 to z = 1.
+    pub tube: bloodshot.MeshId
+    pub levels: [ZoomLevel; 21]
+    /// The galactic plane as a map: a thin slab of stars 1,000 units across.
+    pub plane_warm: bloodshot.MeshId
+    pub plane_cool: bloodshot.MeshId
+    /// The hero recorder: scorched body, worn guards, the lamp's lens.
+    pub rec_body: bloodshot.MeshId
+    pub rec_trim: bloodshot.MeshId
+    pub rec_lens: bloodshot.MeshId
+    /// The Candle's bridge deckhouse around the room of a5s6, in the room's own metres: painted shell and dark fittings.
+    pub deck_paint: bloodshot.MeshId
+    pub deck_dark: bloodshot.MeshId
+    /// One level of the gold lattice the wings have grown into: a net about 120 units across, facing +Z, dished away from it.
+    pub lattice: bloodshot.MeshId
+    /// A pillar of dust for the nebula: 1 unit tall from y = 0, about 0.3 across at the foot, fingered at the top.
+    pub pillar: bloodshot.MeshId
+}
+
+priv fn speck(mut m: bloodshot.Mesh3D, grain: bloodshot.Mesh3D, p: bloodshot.V3, r: f32) {
+    m.push_mesh(grain, bloodshot.Transform3D.at(p).scaled(r, r, r))
+}
+
+/// A power-law size: mostly small, a few large.
+priv fn speck_size(level: u64, i: u64, lo: f32, hi: f32) -> f32 {
+    let u = zr(level, i, 9u64)
+    lo + (hi - lo) * u * u * u * u
+}
+
+/// The cosmic web: nodes joined to their nearest neighbours by threads of small lights, like frost.
+/// The origin is a node. Returns (knots, threads).
+priv fn web_meshes() -> [bloodshot.Mesh3D; 2] {
+    let knots = bloodshot.Mesh3D {}
+    let threads = bloodshot.Mesh3D {}
+    let grain = bloodshot.Mesh3D.icosphere(1.0, 0u32)
+    let round = bloodshot.Mesh3D.icosphere(1.0, 1u32)
+    let n = 150u64
+    let pts: Vec<bloodshot.V3> = [v(0.0, 0.0, 0.0)]
+    for i in 1u64..n {
+        let d = bloodshot.opera_kit.rnd_dir(41u64, i, 0u64)
+        let r = 58.0 * std.f32.pow(zr(41u64, i, 3u64), 0.40)
+        pts.push(d.mul(r))
+    }
+    for i in 0u64..n {
+        // A knot of galaxies at each node.
+        let big = 0.5 + 1.2 * zr(42u64, i, 0u64)
+        for j in 0u64..14u64 {
+            let q = pts[i].add(bloodshot.opera_kit.rnd_dir(43u64, i * 31u64 + j, 0u64).mul(big * 1.4 * zr(43u64, i * 31u64 + j, 4u64)))
+            speck(mut knots, round, q, 0.05 + 0.16 * zr(43u64, i * 31u64 + j, 5u64) * zr(43u64, i * 31u64 + j, 6u64))
+        }
+        // Threads to the three nearest nodes.
+        let near: [u64; 3] = [i, i, i]
+        let dist: [f32; 3] = [1.0e9, 1.0e9, 1.0e9]
+        for j in 0u64..n {
+            if j == i { continue }
+            let dd = pts[i].sub(pts[j]).length()
+            if dd < dist[0] { dist[2] = dist[1]; near[2] = near[1]; dist[1] = dist[0]; near[1] = near[0]; dist[0] = dd; near[0] = j }
+            else if dd < dist[1] { dist[2] = dist[1]; near[2] = near[1]; dist[1] = dd; near[1] = j }
+            else if dd < dist[2] { dist[2] = dd; near[2] = j }
+        }
+        for q in 0u64..3u64 {
+            let j = near[q]
+            let a = pts[i]
+            let b = pts[j]
+            let steps = std.num.max<u64>(6u64, (dist[q] * 5.0).to_u64())
+            for st in 0u64..steps {
+                let id = i * 7919u64 + q * 104729u64 + st
+                let u = (st.to_f32() + zr(44u64, id, 0u64)) / steps.to_f32()
+                // Bowed, with scatter widest mid-thread.
+                let bow = std.f32.sin(u * PI)
+                let sag = bloodshot.opera_kit.rnd_dir(45u64, i * 3u64 + q, 0u64).mul(0.16 * dist[q] * bow)
+                let off = sag.add(bloodshot.opera_kit.rnd_dir(44u64, id, 1u64).mul(1.1 * bow * zr(44u64, id, 3u64) * zr(44u64, id, 6u64) + 0.10))
+                speck(mut threads, grain, a.add(b.sub(a).mul(u)).add(off), 0.022 + 0.05 * zr(44u64, id, 4u64) * zr(44u64, id, 5u64))
+            }
+        }
+    }
+    [knots, threads]
+}
+
+/// A cluster of galaxies: a few hundred small lights in clumps. Ours is the one at the origin.
+priv fn cluster_meshes() -> [bloodshot.Mesh3D; 2] {
+    let warm = bloodshot.Mesh3D {}
+    let cool = bloodshot.Mesh3D {}
+    let grain = bloodshot.Mesh3D.icosphere(1.0, 0u32)
+    let round = bloodshot.Mesh3D.icosphere(1.0, 1u32)
+    let clumps = 9u64
+    for i in 0u64..520u64 {
+        let c = i % clumps
+        let centre = if c == 0u64 { v(9.0, 3.0, -6.0) } else { bloodshot.opera_kit.rnd_dir(51u64, c, 0u64).mul(14.0 + 30.0 * zr(51u64, c, 3u64)) }
+        let spread = 5.0 + 9.0 * zr(51u64, c, 4u64)
+        let g1 = zs(52u64, i, 0u64) + zs(52u64, i, 1u64) + zs(52u64, i, 2u64)
+        let g2 = zs(52u64, i, 3u64) + zs(52u64, i, 4u64) + zs(52u64, i, 5u64)
+        let g3 = zs(52u64, i, 6u64) + zs(52u64, i, 7u64) + zs(52u64, i, 8u64)
+        let q = centre.add(v(g1, g2 * 0.7, g3).mul(spread * 0.5))
+        if q.length() < 1.2 { continue }
+        let r = speck_size(53u64, i, 0.05, 0.26)
+        if zr(53u64, i, 1u64) < 0.6 { speck(mut warm, round, q, r) } else { speck(mut cool, round, q, r) }
+    }
+    [warm, cool]
+}
+
+priv const GALAXY_HOME_R: f32 = 27.0
+
+/// One spiral galaxy, radius about 50, lying in the XZ plane, shifted so the origin is a spot in
+/// an arm. Returns (bulge and old stars, young arm stars, nebulae).
+priv fn galaxy_meshes() -> [bloodshot.Mesh3D; 3] {
+    let old = bloodshot.Mesh3D {}
+    let young = bloodshot.Mesh3D {}
+    let pink = bloodshot.Mesh3D {}
+    let grain = bloodshot.Mesh3D.icosphere(1.0, 0u32)
+    let pitch: f32 = 0.30
+    let home_a = std.f64.ln((GALAXY_HOME_R / 4.0).to_f64()).to_f32() / pitch
+    let home = v(GALAXY_HOME_R * std.f32.cos(home_a), 0.0, GALAXY_HOME_R * std.f32.sin(home_a))
+    for i in 0u64..11000u64 {
+        let u = zr(61u64, i, 0u64)
+        let q = if u < 0.22 {
+            // Bulge.
+            let d = bloodshot.opera_kit.rnd_dir(62u64, i, 0u64)
+            let r = 7.0 * std.f32.pow(zr(62u64, i, 3u64), 1.6)
+            v(d.x * r, d.y * r * 0.55, d.z * r)
+        } else {
+            // Two arms, log spirals with scatter that widens outward.
+            let arm = if zr(62u64, i, 4u64) < 0.5 { 0.0 } else { PI }
+            let r = 5.0 + 47.0 * std.f32.pow(zr(62u64, i, 5u64), 0.75)
+            let a = std.f64.ln((r / 4.0).to_f64()).to_f32() / pitch + arm
+            let sc = (0.05 + 0.10 * zr(62u64, i, 6u64)) * r * (zs(62u64, i, 7u64) + zs(62u64, i, 8u64)) * 0.5
+            let aa = a + (zs(62u64, i, 9u64) + zs(62u64, i, 10u64)) * 0.16
+            v((r + sc) * std.f32.cos(aa), (zs(62u64, i, 11u64) + zs(62u64, i, 12u64)) * 0.45, (r + sc) * std.f32.sin(aa))
+        }
+        let w = q.sub(home)
+        if w.length() < 0.9 { continue }
+        // Small lights: a large one is a disc crossing the frame when the galaxy fills it, and reads as a flash.
+        let r = speck_size(63u64, i, 0.045, 0.16)
+        if u < 0.22 || zr(63u64, i, 1u64) < 0.35 { speck(mut old, grain, w, r) }
+        else if zr(63u64, i, 2u64) < 0.93 { speck(mut young, grain, w, r) }
+        else { speck(mut pink, grain, w, r * 1.3) }
+    }
+    [old, young, pink]
+}
+
+/// A field of stars, or of dust: lights scattered through a ball of radius 60, none at the origin.
+priv fn field_mesh(level: u64, count: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let grain = bloodshot.Mesh3D.icosphere(1.0, 1u32)
+    for i in 0u64..count {
+        let d = bloodshot.opera_kit.rnd_dir(level, i, 0u64)
+        let r = 2.2 + 58.0 * std.f32.pow(zr(level, i, 3u64), 0.5)
+        speck(mut m, grain, d.mul(r), speck_size(level, i, 0.025, 0.14))
+    }
+    m
+}
+
+/// The galactic plane as a map: a slab of stars `half` units to each side, thin in Y.
+priv fn plane_mesh(level: u64, count: u64, half: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let grain = bloodshot.Mesh3D.icosphere(1.0, 0u32)
+    for i in 0u64..count {
+        let x = zs(level, i, 0u64) * half
+        let z = zs(level, i, 1u64) * half
+        let y = (zs(level, i, 2u64) + zs(level, i, 3u64) + zs(level, i, 4u64)) * 5.0
+        // Lanes: thin the field where a slow wave says so.
+        let lane = std.f32.sin(x * 0.011 + 1.7 * std.f32.sin(z * 0.006)) * std.f32.sin(z * 0.009 + 0.8)
+        if zr(level, i, 5u64) > 0.62 + 0.38 * lane { continue }
+        speck(mut m, grain, v(x, y, z), speck_size(level, i, 0.10, 0.95))
+    }
+    m
+}
+
+priv fn zbox(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3) {
+    let h = size.mul(0.5)
+    m.push_box(c.sub(h), c.add(h), 1.0)
+}
+
+/// The recorder as a hero prop, in metres: 0.30 x 0.17 x 0.11, long axis X. Returns (body, trim, lens).
+priv fn recorder_meshes() -> [bloodshot.Mesh3D; 3] {
+    let body = bloodshot.Mesh3D {}
+    let trim = bloodshot.Mesh3D {}
+    let lens = bloodshot.Mesh3D {}
+    body.push_beveled_aabb(v(-0.150, -0.085, -0.055), v(0.150, 0.085, 0.055), 0.010, 3u64)
+    // Cooling ribs along both long faces.
+    for i in 0u64..9u64 {
+        let x = -0.118 + 0.0265 * i.to_f32()
+        zbox(mut body, v(x, 0.088, 0.0), v(0.008, 0.008, 0.094))
+        zbox(mut body, v(x, -0.088, 0.0), v(0.008, 0.008, 0.094))
+    }
+    // Corner guards, straps and their bolts.
+    for sx in 0u64..2u64 {
+        let x: f32 = if sx == 0u64 { -0.145 } else { 0.145 }
+        for sy in 0u64..2u64 {
+            let y: f32 = if sy == 0u64 { -0.080 } else { 0.080 }
+            for sz in 0u64..2u64 {
+                let z: f32 = if sz == 0u64 { -0.050 } else { 0.050 }
+                trim.push_beveled_aabb(v(x - 0.016, y - 0.016, z - 0.016), v(x + 0.016, y + 0.016, z + 0.016), 0.004, 2u64)
+            }
+        }
+        zbox(mut trim, v(x * 0.56, 0.0, 0.0), v(0.014, 0.178, 0.118))
+        for b in 0u64..4u64 {
+            let by: f32 = if b < 2u64 { -0.060 } else { 0.060 }
+            let bz: f32 = if (b & 1u64) == 0u64 { 0.0595 } else { -0.0595 }
+            trim.push_tube(v(x * 0.56, by, bz - 0.002), v(x * 0.56, by, bz + 0.002), bloodshot.TubeOptions { r0: 0.005, r1: 0.005, segments: 8u64 })
+        }
+    }
+    // The carrying handle on one end, a torn cable stub and a data port on the other.
+    trim.push_tube(v(0.152, -0.045, 0.0), v(0.176, -0.045, 0.0), bloodshot.TubeOptions { r0: 0.005, r1: 0.005, segments: 8u64 })
+    trim.push_tube(v(0.152, 0.045, 0.0), v(0.176, 0.045, 0.0), bloodshot.TubeOptions { r0: 0.005, r1: 0.005, segments: 8u64 })
+    trim.push_tube(v(0.176, -0.050, 0.0), v(0.176, 0.050, 0.0), bloodshot.TubeOptions { r0: 0.006, r1: 0.006, segments: 8u64 })
+    body.push_tube(v(-0.150, 0.030, 0.012), v(-0.172, 0.036, 0.016), bloodshot.TubeOptions { r0: 0.009, r1: 0.007, segments: 10u64 })
+    body.push_tube(v(-0.172, 0.036, 0.016), v(-0.190, 0.052, 0.030), bloodshot.TubeOptions { r0: 0.005, r1: 0.004, segments: 8u64 })
+    zbox(mut body, v(-0.152, -0.030, -0.010), v(0.006, 0.050, 0.030))
+    // The front face: a raised plate, a name plate, vents, and the lamp in its collar.
+    zbox(mut body, v(-0.030, 0.0, 0.0565), v(0.150, 0.120, 0.004))
+    zbox(mut trim, v(-0.060, 0.030, 0.0595), v(0.070, 0.022, 0.002))
+    for i in 0u64..6u64 { zbox(mut body, v(-0.092 + 0.012 * i.to_f32(), -0.030, 0.0595), v(0.006, 0.040, 0.003)) }
+    trim.push_tube(v(0.105, 0.0, 0.055), v(0.105, 0.0, 0.064), bloodshot.TubeOptions { r0: 0.020, r1: 0.017, segments: 20u64 })
+    lens.push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2u32), bloodshot.Transform3D.at(v(0.105, 0.0, 0.0625)).scaled(0.0125, 0.0125, 0.007))
+    [body, trim, lens]
+}
+
+/// A pillar of dust: three leaning columns grown together, their skins pushed in and out by
+/// slow noise, so the outline billows and the top breaks into fingers.
+priv fn pillar_mesh(seed: u32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let ns = bloodshot.Noise { seed }
+    let cols: [[f32; 5]; 3] = [[0.0, 0.0, 1.0, 0.150, 0.05], [0.11, 0.05, 0.74, 0.105, -0.08], [-0.09, -0.07, 0.56, 0.095, 0.10]]
+    let rows = 72u64
+    let segs = 40u64
+    for q in 0u64..3u64 {
+        let cx = cols[q][0]
+        let cz = cols[q][1]
+        let h = cols[q][2]
+        let r0 = cols[q][3]
+        let lean = cols[q][4]
+        let base = m.positions.len()
+        for j in 0u64..(rows + 1u64) {
+            let vv = j.to_f32() / rows.to_f32()
+            let y = h * vv
+            // Wide foot, a waist, a swollen head that closes to a round tip.
+            let prof = (1.0 - 0.55 * vv) * (1.0 + 0.35 * std.f32.sin(PI * std.f32.pow(vv, 1.6))) * std.f32.sqrt(std.num.max<f32>(0.0, 1.0 - std.f32.pow(vv, 7.0)))
+            let ox = cx + lean * vv * vv + 0.05 * ns.fbm2(vv * 3.0 + 7.0 * q.to_f32(), 0.3, 3u32)
+            let oz = cz + 0.05 * ns.fbm2(vv * 3.0 + 7.0 * q.to_f32(), 5.3, 3u32)
+            for i in 0u64..(segs + 1u64) {
+                let a = TAU * i.to_f32() / segs.to_f32()
+                let ca = std.f32.cos(a)
+                let sa = std.f32.sin(a)
+                let bump = ns.fbm3(ca * 1.3 + 4.0 * q.to_f32(), y * 6.0, sa * 1.3, 5u32)
+                let fine = ns.fbm3(ca * 4.0, y * 19.0 + 3.0 * q.to_f32(), sa * 4.0, 3u32)
+                let r = r0 * prof * (1.0 + 0.75 * bump + 0.22 * fine)
+                m.vertex(v(ox + r * ca, y, oz + r * sa), v(ca, 0.15, sa).unit(), i.to_f32() / segs.to_f32(), vv)
+            }
+        }
+        let row = segs + 1u64
+        for j in 0u64..rows {
+            for i in 0u64..segs {
+                let a = base + j * row + i
+                m.triangle(a, a + row, a + 1u64)
+                m.triangle(a + 1u64, a + row, a + row + 1u64)
+            }
+        }
+    }
+    m
+}
+
+priv fn level(mut g: bloodshot.Geometry3D, move m: bloodshot.Mesh3D, lg_unit: f32, tint: bloodshot.V3, twist: f32) -> ZoomLevel {
+    ZoomLevel { mesh: g.add(move m), lg_unit, tint, twist }
+}
+
+pub fn Zoom.bake(mut g: bloodshot.Geometry3D) -> Zoom {
+    let cube = bloodshot.Mesh3D {}
+    cube.push_box(v(-0.5, -0.5, -0.5), v(0.5, 0.5, 0.5), 1.0)
+    let tube = bloodshot.Mesh3D {}
+    tube.push_tube(v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), bloodshot.TubeOptions { r0: 1.0, r1: 1.0, segments: 10u64 })
+    let web = web_meshes()
+    let cluster = cluster_meshes()
+    let galaxy = galaxy_meshes()
+    let stars_warm = g.add(field_mesh(71u64, 1500u64))
+    let stars_cool = g.add(field_mesh(72u64, 1100u64))
+    let warm = v(1.0, 0.82, 0.58)
+    let cool = v(0.62, 0.78, 1.0)
+    let levels = [
+        ZoomLevel { full: 2.35, gone: 2.05, ..level(mut g, web[0].clone(), 24.25, v(1.0, 0.86, 0.66).mul(1.7), 0.10) }
+        ZoomLevel { full: 2.35, gone: 2.05, ..level(mut g, web[1].clone(), 24.25, v(0.50, 0.66, 1.0).mul(0.85), 0.10) }
+        level(mut g, cluster[0].clone(), 21.55, warm.mul(1.7), -0.16)
+        level(mut g, cluster[1].clone(), 21.55, cool.mul(1.7), -0.16)
+        level(mut g, galaxy[0].clone(), 19.05, v(1.0, 0.72, 0.40).mul(1.25), 0.13)
+        level(mut g, galaxy[1].clone(), 19.05, v(0.55, 0.72, 1.0).mul(1.15), 0.13)
+        level(mut g, galaxy[2].clone(), 19.05, v(1.0, 0.25, 0.40).mul(1.6), 0.13)
+        ZoomLevel { mesh: stars_warm, lg_unit: 16.3, tint: warm.mul(1.9), twist: -0.12 }
+        ZoomLevel { mesh: stars_cool, lg_unit: 16.3, tint: cool.mul(1.9), twist: -0.12 }
+        // The long fall between the stars and one small box: the same fields again, as sparse dust.
+        ZoomLevel { mesh: stars_cool, lg_unit: 13.3, tint: v(0.9, 0.92, 1.0).mul(1.3), twist: 0.21 }
+        ZoomLevel { mesh: stars_warm, lg_unit: 10.3, tint: warm.mul(1.1), twist: -0.17 }
+        ZoomLevel { mesh: stars_cool, lg_unit: 7.3, tint: v(0.9, 0.92, 1.0).mul(0.9), twist: 0.19 }
+        ZoomLevel { mesh: stars_warm, lg_unit: 4.3, tint: warm.mul(0.7), twist: -0.23 }
+        ZoomLevel { mesh: stars_cool, lg_unit: 1.6, tint: v(0.9, 0.92, 1.0).mul(0.45), twist: 0.15 }
+        // Between the named levels, for the plunge: each level is gone before its lights grow large
+        // (`draw_zoom_levels`), and these keep the frame full while the next is still a dot.
+        level(mut g, cluster[1].clone(), 22.9, v(0.62, 0.74, 1.0).mul(1.1), 0.22)
+        level(mut g, cluster[0].clone(), 22.9, v(1.0, 0.84, 0.62).mul(1.0), 0.22)
+        level(mut g, cluster[0].clone(), 20.3, v(1.0, 0.80, 0.56).mul(1.2), -0.19)
+        ZoomLevel { mesh: stars_cool, lg_unit: 17.65, tint: v(0.80, 0.86, 1.0).mul(1.5), twist: 0.17 }
+        level(mut g, cluster[0].clone(), 23.6, v(1.0, 0.88, 0.70).mul(1.4), -0.14)
+        ZoomLevel { mesh: stars_warm, lg_unit: 18.35, tint: warm.mul(1.5), twist: -0.21 }
+        ZoomLevel { mesh: stars_warm, lg_unit: 27.6, tint: warm.mul(0.0), twist: 0.0 }
+    ]
+    let rec = recorder_meshes()
+    Zoom {
+        cube: g.add(cube), tube: g.add(tube), levels
+        plane_warm: g.add(plane_mesh(81u64, 5200u64, 520.0)), plane_cool: g.add(plane_mesh(82u64, 3600u64, 520.0))
+        rec_body: g.add(rec[0].clone()), rec_trim: g.add(rec[1].clone()), rec_lens: g.add(rec[2].clone())
+        deck_paint: g.add(deckhouse_mesh(false)), deck_dark: g.add(deckhouse_mesh(true)), lattice: g.add(lattice_mesh(97u64)), pillar: g.add(pillar_mesh(23u32))
+    }
+}
+
+/// Normalized frame width: what one metre is drawn as when the frame is one metre wide.
+pub const ZOOM_FRAME: f32 = 2.0
+
+/// The zoom camera: fixed in the normalized frame, looking at the origin; `yaw` and `el` in radians.
+pub fn zoom_cam(yaw: f32, el: f32, lift: f32) -> bloodshot.Camera3D {
+    let o = v(0.0, lift, 0.0)
+    bloodshot.Camera3D.photograph(orbit(o, 1.12, yaw, el), o, 1.12, 0.024, 0.021, 16.0)
+}
+
+/// Draw scale for something whose unit is `10^lg_unit` metres when the frame is `10^z` metres wide.
+pub fn zoom_scale(lg_unit: f32, z: f32) -> f32 { ZOOM_FRAME * std.f32.pow(10.0, lg_unit - z) }
+
+/// Draws the levels of the universe that show at frame width `10^z` metres, from level `from` on.
+/// `gain` scales their light.
+pub fn draw_zoom_levels(mut s: bloodshot.Scene3D, zm: Zoom, z: f32, from: u64, gain: f32) {
+    for i in from..(ZOOM_LEVELS - 1u64) {
+        let l = zm.levels[i]
+        let d = z - l.lg_unit
+        // In from a dot at the centre of the level above; out before its lights are more than a few
+        // pixels across. The camera never falls through a level: bright discs streaming past the
+        // lens cross a patch of the frame many times a second, which is a flash (measured: 9 a second).
+        let f = ramp(l.gone, l.full, d) * (1.0 - ramp(3.3, 3.9, d)) * gain
+        if f > 0.003 {
+            let k = ZOOM_FRAME * std.f32.pow(10.0, -d)
+            s.instance(l.mesh, bloodshot.Transform3D {}.rotated_about(v(0.0, 1.0, 0.0), l.twist * z + i.to_f32()).rotated_about(v(1.0, 0.0, 0.0), 0.35 * std.f32.sin(i.to_f32() * 1.9)).scaled(k, k, k), ink(l.tint.mul(f)))
+        }
+    }
+}
+
+/// The recorder at the origin, `k` world units a metre, turned by `pose`. `pulse` 0..1 is its amber light.
+pub fn draw_recorder(mut s: bloodshot.Scene3D, kit: Kit, pose: bloodshot.Transform3D, k: f32, pulse: f32, halo: bool) {
+    let xf = pose.scaled(k, k, k)
+    s.instance(kit.zoom.rec_body, xf, bloodshot.Material3D {
+        albedo: v(0.13, 0.115, 0.10), roughness: 0.55, metallic: 0.6
+        weather: bloodshot.Weathering { ao_strength: 0.6, ao_radius: 0.02 * k, mottle: 0.55, roughness_breakup: 0.6, micro_bump: 0.5, scale: 34.0 / k }
+    })
+    s.instance(kit.zoom.rec_trim, xf, bloodshot.Material3D {
+        albedo: v(0.30, 0.27, 0.23), roughness: 0.42, metallic: 1.0
+        weather: bloodshot.Weathering { mottle: 0.5, roughness_breakup: 0.5, scale: 50.0 / k }
+    })
+    let amber = v(1.0, 0.50, 0.10)
+    s.instance(kit.zoom.rec_lens, xf, ink(amber.mul(1.2 + 14.0 * pulse)))
+    let at = xf.point(v(0.105, 0.0, 0.075))
+    s.point_light(kit.card, bloodshot.PointLight3D { position: at, intensity: amber.mul((0.01 + 0.07 * pulse) * k * k), softening2: 0.0004 * k * k, radius: 0.004 * k })
+    if halo {
+        let r = 0.11 * k
+        s.instance(kit.box, bloodshot.Transform3D.at(xf.point(v(0.105, 0.0, 0.068))).scaled(r, r, r), bloodshot.opera_kit.halo_material(kit.halo, amber.mul(0.06 + 0.5 * pulse), r))
+    }
+}
+
+// ── a1s1 · the plunge ────────────────────────────────────────────────────────
+
+/// log10 of the frame width in metres through the plunge: slow over the web, the galaxy and the
+/// stars, fast through the gulf between them. Each slow passage ends about two decades above its
+/// level's unit, where that level fills the frame and has begun to fade.
+priv fn plunge_z(t: f32, len: f32) -> f32 {
+    let end = std.num.min<f32>(len - 9.0, 37.0)
+    let ks: [f32; 8] = [0.0, 5.0, 10.0, 13.5, 18.0, 23.5, end - 6.0, end]
+    let zs: [f32; 8] = [26.85, 26.55, 23.85, 21.75, 20.80, 18.40, 2.3, 0.04]
+    if t <= ks[0] { return zs[0] }
+    for i in 0u64..7u64 {
+        if t < ks[i + 1u64] {
+            let u = (t - ks[i]) / (ks[i + 1u64] - ks[i])
+            let e = 0.6 * u + 0.4 * glide(u)
+            return zs[i] + (zs[i + 1u64] - zs[i]) * e
+        }
+    }
+    // Settled beside the box: a breath of drift.
+    zs[7] - 0.03 * settle(span(end, len, t))
+}
+
+priv fn plunge_cam(t: f32, len: f32) -> bloodshot.Camera3D {
+    let z = plunge_z(t, len)
+    let yaw = 0.35 + 0.045 * (26.85 - z) + 0.012 * t
+    let el = 0.52 - 0.38 * glide(span(24.0, 3.0, z)) - 0.30 * glide(span(3.0, 0.1, z))
+    zoom_cam(yaw, el, 0.0)
+}
+
+/// a1s1 · the whole universe, then one small light.
+pub fn recorder(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let z = plunge_z(c.t, c.len)
+    // The sky of stars arrives with the star field and turns with the tumble at the end.
+    let sky = ramp(18.6, 17.0, z)
+    let tumble = 0.05 * std.num.max<f32>(0.0, c.t - 20.0)
+    c.expose(mut s, plunge_cam(c.t, c.len), plunge_cam(c.t + c.shutter_s, c.len), c.trace(k.sky(SKY_VOID, 1.0 + tumble, sky), Budget { bounces: 2u32 }))
+    draw_zoom_levels(mut s, k.zoom, z, 0u64, 1.0)
+    // A scene needs an instance even over the bare web: the recorder is always there, far too small to see.
+    let kr = std.num.max<f32>(zoom_scale(0.0, z), 2.0e-4)
+    let turn = bloodshot.Transform3D {}.rotated_about(v(0.3, 1.0, 0.2).unit(), 0.9 + 0.11 * c.t).rotated_about(v(1.0, 0.0, 0.0), 0.5 + 0.07 * c.t)
+    let pulse = bloodshot.opera_kit.recorder_pulse(c.t)
+    draw_recorder(mut s, k, turn, kr, pulse, c.volumes(false) && z < 1.5)
+    // The stars' light on the box: one cold key, one faint warm fill.
+    if z < 4.0 {
+        bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), v(-0.6, -0.5, -0.62), v(5.5, 6.0, 7.2), 400.0)
+        bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), v(0.75, 0.25, 0.6), v(1.1, 0.8, 0.5), 400.0)
+    }
+    look(0.0, 1.1)
+}

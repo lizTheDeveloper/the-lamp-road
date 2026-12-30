@@ -1,0 +1,366 @@
+/// Opera kit · Asha and other worlds.
+///
+/// A seeded planet, 10 units in radius: baked albedo and roughness (oceans glint, land does
+/// not), a cloud shell with a stochastic alpha map that casts shadows on the surface, an
+/// atmosphere as a thin emissive volume weighted to the lit hemisphere (limb glow, soft
+/// terminator), and city lights on a cut-out shell split into 384 patches so each patch can
+/// be dimmed by how far it sits into the night.
+namespace bloodshot.opera_kit
+
+pub const PLANET_R: f32 = 10.0
+priv const PL_LON: u64 = 32u64
+priv const PL_LAT: u64 = 12u64
+
+/// What kind of world to bake.
+@derive(Copy)
+pub struct PlanetSpec {
+    pub seed: u64 = 1u64
+    /// Width of the baked maps in texels (height is half; the city-light map is twice this).
+    pub width: u32 = 2048u32
+    /// Fraction of the surface under water, 0..1 (Asha is about 0.68).
+    pub ocean: f32 = 0.68
+    /// 0 = temperate (green lowlands), 1 = arid (ochre), mixes between.
+    pub arid: f32 = 0.25
+    /// How far the ice caps reach, 0..1.
+    pub ice: f32 = 0.35
+    /// How much of the land is settled, 0..1 (0 = no city lights).
+    pub cities: f32 = 0.7
+    pub ocean_color: bloodshot.V3 = bloodshot.V3 { x: 0.010, y: 0.045, z: 0.115 }
+    pub atmosphere: bloodshot.V3 = bloodshot.V3 { x: 0.30, y: 0.58, z: 1.0 }
+    /// Paint the clouds into the ground map instead of a separate shell: no parallax or cloud shadows,
+    /// but the planet costs about a third less to trace. Draw it with `clouds: 0`.
+    pub baked_clouds: bool = false
+    /// A gas giant instead: banded cloud tops in `band_a` / `band_b`, no land, no cities (draw it with `clouds: 0`).
+    pub gas: bool = false
+    pub band_a: bloodshot.V3 = bloodshot.V3 { x: 0.78, y: 0.62, z: 0.42 }
+    pub band_b: bloodshot.V3 = bloodshot.V3 { x: 0.42, y: 0.24, z: 0.14 }
+}
+
+@derive(Copy)
+priv struct PlKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+    priv spec: PlanetSpec
+    /// 0 albedo, 1 roughness, 2 city lights, 3 clouds.
+    priv mode: u32
+}
+
+priv fn pl_height(seed: u32, d: bloodshot.V3) -> f32 {
+    let w = v(wl_fb(seed + 1u32, d.mul(1.3), 4u32), wl_fb(seed + 2u32, d.mul(1.3).add(v(3.3, 7.1, 1.9)), 4u32), wl_fb(seed + 3u32, d.mul(1.3).add(v(9.2, 0.4, 5.5)), 4u32))
+    let q = d.add(w.mul(0.45))
+    wl_fb(seed, q.mul(1.55), 8u32) + 0.25 * wl_fb(seed + 4u32, q.mul(5.0), 5u32)
+}
+
+priv fn pl_clouds(seed: u32, d: bloodshot.V3) -> f32 {
+    // Swirled by two rounds of warp; banded by latitude (calm tropics edge, stormy mid-latitudes).
+    let w = v(wl_fb(seed + 21u32, d.mul(2.0), 4u32), wl_fb(seed + 22u32, d.mul(2.0).add(v(1.3, 6.1, 2.9)), 4u32), wl_fb(seed + 23u32, d.mul(2.0).add(v(7.2, 3.4, 8.5)), 4u32))
+    let q = v(d.x, d.y * 1.9, d.z).add(w.mul(0.75))
+    let w2 = v(wl_fb(seed + 24u32, q.mul(4.0), 3u32), wl_fb(seed + 25u32, q.mul(4.0).add(v(2.0, 2.0, 2.0)), 3u32), wl_fb(seed + 26u32, q.mul(4.0).add(v(5.0, 1.0, 4.0)), 3u32))
+    let c = wl_fb(seed + 20u32, q.add(w2.mul(0.22)).mul(2.6), 7u32)
+    let lat = d.y.abs()
+    let belt = 0.10 * std.f32.cos(lat * 9.0) + 0.12 * step01(0.75, 0.95, lat)
+    step01(0.02, 0.50, c * 1.25 + belt)
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for PlKernel {
+    fn eval(k: PlKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let lon = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let lat = (0.5 - (y.to_f32() + 0.5) / k.h.to_f32()) * PI
+        let d = wl_dir(lon, lat)
+        if k.mode == 3u32 {
+            let c = pl_clouds(k.seed, d)
+            return bloodshot.Rgba2D { r: c, g: c, b: c, a: 1.0 }
+        }
+        let sp = k.spec
+        if sp.gas {
+            if k.mode == 1u32 { return bloodshot.Rgba2D { r: 0.9, g: 0.9, b: 0.9, a: 1.0 } }
+            if k.mode == 2u32 { return bloodshot.Rgba2D { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+            // Zonal bands sheared by turbulence, with a few oval storms.
+            let turb = wl_fb(k.seed + 31u32, v(d.x * 2.0, d.y * 9.0, d.z * 2.0), 5u32)
+            let curl = wl_fb(k.seed + 32u32, v(d.x * 7.0, d.y * 22.0, d.z * 7.0), 4u32)
+            let band = std.f32.sin(d.y * 17.0 + 2.2 * turb + 0.7 * curl) * 0.5 + 0.5
+            let fine = std.f32.sin(d.y * 61.0 + 5.0 * turb + 2.0 * curl) * 0.5 + 0.5
+            let storm = bloodshot.Noise { seed: k.seed + 33u32 }.worley3(d.x * 3.0, d.y * 7.0, d.z * 3.0)
+            let eye = 1.0 - step01(0.05, 0.22, storm.f1.value)
+            let c = vmix(sp.band_b, sp.band_a, sat(0.75 * band + 0.25 * fine)).mul(0.85 + 0.3 * curl)
+            let out = vmix(c, sp.band_a.mul(1.25), eye * 0.7).mul(1.0 - 0.35 * step01(0.8, 1.0, d.y.abs()))
+            return bloodshot.Rgba2D { r: out.x, g: out.y, b: out.z, a: 1.0 }
+        }
+        let sea = (sp.ocean - 0.5) * 0.9
+        let h = pl_height(k.seed, d) - sea
+        let land = h > 0.0
+        let alat = d.y.abs()
+        let frost = wl_fb(k.seed + 8u32, d.mul(6.0), 4u32)
+        let cap = step01(0.98 - 0.45 * sp.ice, 1.04 - 0.45 * sp.ice, alat + 0.10 * frost)
+        if k.mode == 1u32 {
+            let r = if cap > 0.5 { 0.5 } else if land { 0.85 } else { 0.20 + 0.06 * frost.abs() }
+            return bloodshot.Rgba2D { r, g: r, b: r, a: 1.0 }
+        }
+        let wet = wl_fb(k.seed + 9u32, d.mul(2.2), 5u32)
+        if k.mode == 2u32 {
+            // People live on low land near water, away from ice and deep desert.
+            if !land || sp.cities <= 0.0 { return bloodshot.Rgba2D { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+            let coast = 1.0 - step01(0.0, 0.16, h)
+            let low = 1.0 - step01(0.10, 0.45, h)
+            let zone = step01(-0.15, 0.35, wl_fb(k.seed + 10u32, d.mul(3.1), 4u32))
+            let metro = bloodshot.Noise { seed: k.seed + 11u32 }.worley3(d.x * 34.0, d.y * 34.0, d.z * 34.0)
+            let hub = 1.0 - step01(0.06, 0.60, metro.f1.value)
+            let web = 1.0 - step01(0.0, 0.07, metro.f2_minus_f1.value)
+            let pop = sat((0.45 * low + 0.65 * coast) * std.f32.sqrt(zone) * (1.0 - cap) * (0.35 + 0.65 * (1.0 - sp.arid * step01(-0.1, 0.3, -wet)))) * sp.cities
+            let id = y.to_u64() * 65536u64 + x.to_u64()
+            let sparkle = if rnd(k.seed.to_u64(), id, 0u64) < pop * (0.25 + 0.75 * hub) { 0.35 + 0.65 * rnd(k.seed.to_u64(), id, 1u64) } else { 0.0 }
+            let e = std.num.min<f32>(1.0, sparkle + pop * (1.2 * hub + 0.45 * web * zone))
+            let warmth = rnd(k.seed.to_u64(), id, 2u64)
+            return bloodshot.Rgba2D { r: e, g: e * (0.66 + 0.22 * warmth), b: e * (0.30 + 0.45 * warmth * warmth), a: 1.0 }
+        }
+        let c = if land {
+            let green = v(0.055, 0.115, 0.040)
+            let ochre = v(0.33, 0.24, 0.13)
+            let rock = v(0.20, 0.17, 0.15)
+            let dry = sat(sp.arid + 0.9 * step01(-0.05, 0.35, -wet) * (0.4 + sp.arid) - 0.5 * step01(0.5, 0.9, alat))
+            let low = vmix(green, ochre, dry)
+            let base = vmix(low, rock, step01(0.22, 0.55, h))
+            let snow = step01(0.50, 0.70, h + 0.5 * alat * sp.ice)
+            vmix(base, v(0.82, 0.84, 0.86), snow).mul(0.85 + 0.3 * wl_fb(k.seed + 12u32, d.mul(40.0), 3u32))
+        } else {
+            let shelf = step01(-0.10, 0.0, h)
+            vmix(sp.ocean_color, v(0.03, 0.15, 0.19), shelf * shelf).mul(0.9 + 0.2 * step01(-0.6, 0.0, h))
+        }
+        let iced = vmix(c, v(0.86, 0.90, 0.93), cap)
+        let out = if sp.baked_clouds { vmix(iced, v(0.90, 0.91, 0.93), pl_clouds(k.seed, d)) } else { iced }
+        bloodshot.Rgba2D { r: out.x, g: out.y, b: out.z, a: 1.0 }
+    }
+}
+
+/// The built planet.
+@derive(Copy)
+pub struct Planet {
+    pub globe: bloodshot.MeshId
+    pub shell: bloodshot.MeshId
+    /// City-light patches: lat * 32 + lon.
+    pub lights: [bloodshot.MeshId; 384]
+    pub albedo: bloodshot.Map3D
+    pub rough: bloodshot.Map3D
+    pub city: bloodshot.Map3D
+    pub cloud: bloodshot.Map3D
+    pub box: bloodshot.MeshId
+    pub air: bloodshot.VolId
+    pub card: bloodshot.MeshId
+    pub tint: bloodshot.V3
+    pub has_cities: bool
+}
+
+priv fn pl_patch(i: u64, j: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let n = 6u64
+    for b in 0u64..(n + 1u64) {
+        for a in 0u64..(n + 1u64) {
+            let u = (i.to_f32() + a.to_f32() / n.to_f32()) / PL_LON.to_f32()
+            let vv = (j.to_f32() + b.to_f32() / n.to_f32()) / PL_LAT.to_f32()
+            let d = wl_dir(u * TAU, (vv - 0.5) * PI)
+            m.vertex(d, d, u, vv)
+        }
+    }
+    for b in 0u64..n {
+        for a in 0u64..n {
+            let p = b * (n + 1u64) + a
+            m.triangle(p, p + n + 1u64, p + 1u64)
+            m.triangle(p + 1u64, p + n + 1u64, p + n + 2u64)
+        }
+    }
+    m
+}
+
+/// Bake a world: four 2048 x 1024 maps, the light patches and the atmosphere volume. About a second.
+pub fn build_planet(mut g: bloodshot.Geometry3D, spec: PlanetSpec) -> Planet needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let s32 = (spec.seed & 0xFFFFu64).to_u32() * 29u32 + 11u32
+    let w = std.num.max<u32>(256u32, spec.width)
+    let h = w / 2u32
+    let k = PlKernel { seed: s32, w, h, spec, mode: 0u32 }
+    let albedo = bloodshot.Color2D.bake_par(w, h, k).upload_srgb(mut g)?
+    let rough = bloodshot.Color2D.bake_par(w, h, PlKernel { mode: 1u32, ..k }).upload_linear(mut g)?
+    let city = bloodshot.Color2D.bake_par(w * 2u32, h * 2u32, PlKernel { mode: 2u32, w: w * 2u32, h: h * 2u32, ..k }).upload_srgb(mut g)?
+    let cloud = bloodshot.Color2D.bake_par(w, h, PlKernel { mode: 3u32, ..k }).upload_linear(mut g)?
+    let first = g.add(pl_patch(0u64, 0u64))
+    let lights = [first; 384]
+    for j in 0u64..PL_LAT {
+        for i in 0u64..PL_LON {
+            if i + j > 0u64 { lights[j * PL_LON + i] = g.add(pl_patch(i, j)) }
+        }
+    }
+    // Atmosphere: emission density in a thin shell, strongest on the +X (lit) side.
+    let n = 112u32
+    let vol = bloodshot.Vol3D.new(n, n, n)?
+    let half: f32 = 1.14
+    for z in 0u32..n {
+        for y in 0u32..n {
+            for x in 0u32..n {
+                let px = ((x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0) * half
+                let py = ((y.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0) * half
+                let pz = ((z.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0) * half
+                let r = std.f32.sqrt(px * px + py * py + pz * pz)
+                let alt = r - 1.0
+                let shell = if alt < -0.04 { 0.0 } else if alt < 0.0 { 1.0 } else { std.f32.exp(-alt / 0.028) }
+                let fade = 1.0 - step01(0.09, 0.13, alt)
+                let lit = step01(-0.30, 0.45, px / std.num.max<f32>(r, 0.001))
+                vol.set(x, y, z, 0.0, 0.0, shell * fade * (0.012 + 0.988 * lit), 1.0)
+            }
+        }
+    }
+    Planet {
+        globe: g.add(uv_sphere(160u64, 80u64, false)), shell: g.add(uv_sphere(96u64, 48u64, false)), lights
+        albedo, rough, city, cloud, box: g.add(wl_volume_box()), air: g.volume(vol, bloodshot.VolFormat3D.Rgba16Float)?
+        card: g.add(bloodshot.Mesh3D.panel()), tint: spec.atmosphere, has_cities: spec.cities > 0.0 && !spec.gas
+    }
+}
+
+/// Per-frame state of a planet.
+pub struct PlanetParams {
+    /// Centre and size (the globe is `PLANET_R` = 10 units at scale 1); its axis is local +Y.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Day rotation about the axis, radians.
+    pub spin: f32 = 0.0
+    /// Extra rotation of the cloud shell, radians (drift it slowly against the ground).
+    pub cloud_spin: f32 = 0.0
+    /// Unit vector from the planet toward its star, world space: sets the night side for the
+    /// city lights and the lit side of the atmosphere.
+    pub sun_dir: bloodshot.V3 = bloodshot.V3 { x: -0.9, y: 0.2, z: 0.3 }
+    /// The star's light as irradiance (colour x power), added as a body-less far light. Zero = light it yourself.
+    pub sun: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// City-light gain, 0 = dark world.
+    pub lights: f32 = 1.0
+    /// Cloud cover gain, 0 = none.
+    pub clouds: f32 = 1.0
+    /// Atmosphere glow gain; scale it with the star (0 when the star is covered). The volume roughly
+    /// doubles the trace cost of the pixels the planet covers: use 0 for small or background planets.
+    pub air: f32 = 1.0
+}
+
+/// Draw a planet: globe, cloud shell, atmosphere volume and the night-side city-light patches
+/// (up to about 250 instances; 3 with `lights: 0`).
+pub fn draw_planet(mut s: bloodshot.Scene3D, t: f32, e: Planet, o: PlanetParams) {
+    let _ = t
+    let k = wl_scale(o.place)
+    let r = PLANET_R
+    let xf = o.place.compose(wl_yaw(o.spin))
+    let l = o.sun_dir.unit()
+    s.instance(e.globe, xf.scaled(r, r, r), bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), albedo_map: e.albedo, roughness: 1.0, roughness_map: e.rough
+    })
+    if o.clouds > 0.0 {
+        let cf = o.place.compose(wl_yaw(o.spin + o.cloud_spin))
+        let cr = r * 1.012
+        s.instance(e.shell, cf.scaled(cr, cr, cr), bloodshot.Material3D {
+            albedo: v(0.92, 0.93, 0.95).mul(sat(o.clouds)), roughness: 0.9, alpha_map: e.cloud
+        })
+    }
+    if o.air > 0.0 {
+        // The volume's +X faces the star.
+        let up = if l.y.abs() < 0.95 { v(0.0, 1.0, 0.0) } else { v(1.0, 0.0, 0.0) }
+        let z = l.cross(up).unit()
+        let y = z.cross(l)
+        let ar = r * 1.14 * k
+        let af = bloodshot.Transform3D { x: l.mul(ar), y: y.mul(ar), z: z.mul(ar), origin: o.place.origin }
+        s.instance(e.box, af, bloodshot.Material3D {
+            albedo: v(1.0, 1.0, 1.0), ior: 1.0, transmission: 1.0
+            medium: bloodshot.Medium3D { volume: e.air, half_extent: v(1.0, 1.0, 1.0), majorant: 8.0 / ar, emit_color: e.tint, emit_scale: 3.4 * o.air / (r * k) }
+        })
+    }
+    if e.has_cities && o.lights > 0.0 {
+        let lr = r * 1.0025
+        let lf = xf.scaled(lr, lr, lr)
+        for j in 0u64..PL_LAT {
+            for i in 0u64..PL_LON {
+                let d = wl_dir((i.to_f32() + 0.5) / PL_LON.to_f32() * TAU, ((j.to_f32() + 0.5) / PL_LAT.to_f32() - 0.5) * PI)
+                let wd = xf.vector(d).unit()
+                let night = step01(0.12, -0.42, wd.dot(l))
+                if night > 0.01 {
+                    s.instance(e.lights[j * PL_LON + i], lf, bloodshot.Material3D {
+                        albedo: v(0.0, 0.0, 0.0), roughness: 1.0, emission: v(1.0, 0.86, 0.62).mul(7.0 * night * o.lights)
+                        emissive_map: e.city, alpha_map: e.city, alpha_cutoff: 0.02
+                    })
+                }
+            }
+        }
+    }
+    if o.sun.x + o.sun.y + o.sun.z > 0.0 {
+        wl_far_light(mut s, e.card, o.place.origin, l.mul(-1.0), o.sun, 800.0 * k)
+    }
+}
+
+// ── Rings ────────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+priv struct PlRingKernel {
+    priv seed: u32
+    priv w: u32
+    /// 0 colour, 1 opacity.
+    priv mode: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for PlRingKernel {
+    fn eval(k: PlRingKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let _ = y
+        let u = (x.to_f32() + 0.5) / k.w.to_f32()
+        let n = bloodshot.Noise { seed: k.seed }
+        let coarse = n.fbm2(u * 9.0, 0.5, 4u32)
+        let fine = n.fbm2(u * 90.0, 3.5, 3u32)
+        let gap = step01(0.0, 0.02, (u - 0.62).abs() - 0.012) * step01(0.0, 0.01, (u - 0.30).abs() - 0.004)
+        let edge = step01(0.0, 0.05, u) * step01(1.0, 0.92, u)
+        let a = sat((0.55 + 0.6 * coarse + 0.35 * fine) * gap * edge)
+        if k.mode == 1u32 { return bloodshot.Rgba2D { r: a, g: a, b: a, a: 1.0 } }
+        let c = vmix(v(0.62, 0.52, 0.40), v(0.86, 0.80, 0.70), sat(0.5 + 0.9 * coarse + 0.4 * fine))
+        bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+    }
+}
+
+/// A ring system for a gas giant: a flat annulus in the planet's equatorial plane.
+@derive(Copy)
+pub struct PlanetRings {
+    pub mesh: bloodshot.MeshId
+    pub color: bloodshot.Map3D
+    pub alpha: bloodshot.Map3D
+}
+
+/// Build rings from 1.35 to 2.35 planet radii (the planet's shadow falls across them for free).
+pub fn build_planet_rings(mut g: bloodshot.Geometry3D, seed: u64) -> PlanetRings needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let s32 = (seed & 0xFFFFu64).to_u32() * 7u32 + 61u32
+    let m = bloodshot.Mesh3D {}
+    let segs = 256u64
+    for side in 0u64..2u64 {
+        let y: f32 = if side == 0u64 { 0.002 } else { -0.002 }
+        let n = v(0.0, if side == 0u64 { 1.0 } else { -1.0 }, 0.0)
+        let base = m.positions.len()
+        for i in 0u64..(segs + 1u64) {
+            let a = TAU * i.to_f32() / segs.to_f32()
+            m.vertex(v(1.35 * std.f32.cos(a), y, 1.35 * std.f32.sin(a)), n, 0.0, i.to_f32() / segs.to_f32())
+            m.vertex(v(2.35 * std.f32.cos(a), y, 2.35 * std.f32.sin(a)), n, 1.0, i.to_f32() / segs.to_f32())
+        }
+        for i in 0u64..segs {
+            let p = base + i * 2u64
+            if side == 0u64 {
+                m.triangle(p, p + 2u64, p + 1u64)
+                m.triangle(p + 1u64, p + 2u64, p + 3u64)
+            } else {
+                m.triangle(p, p + 1u64, p + 2u64)
+                m.triangle(p + 1u64, p + 3u64, p + 2u64)
+            }
+        }
+    }
+    PlanetRings {
+        mesh: g.add(m)
+        color: bloodshot.Color2D.bake_par(2048u32, 4u32, PlRingKernel { seed: s32, w: 2048u32, mode: 0u32 }).upload_srgb(mut g)?.clamp()
+        alpha: bloodshot.Color2D.bake_par(2048u32, 4u32, PlRingKernel { seed: s32, w: 2048u32, mode: 1u32 }).upload_linear(mut g)?.clamp()
+    }
+}
+
+/// Draw rings around the planet at `place` (same placement as `PlanetParams.place`); `tilt` leans them about local X, radians.
+pub fn draw_planet_rings(mut s: bloodshot.Scene3D, t: f32, e: PlanetRings, place: bloodshot.Transform3D, tilt: f32) {
+    let _ = t
+    let r = PLANET_R
+    let lean = bloodshot.Transform3D {}.rotated_about(v(1.0, 0.0, 0.0), tilt)
+    s.instance(e.mesh, place.compose(lean).scaled(r, r, r), bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), albedo_map: e.color, alpha_map: e.alpha, roughness: 0.9
+    })
+}

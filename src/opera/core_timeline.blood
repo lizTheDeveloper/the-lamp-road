@@ -1,0 +1,345 @@
+/// The film's clock. `Timeline.build` times every spoken line (`speak_timing`: the speech synth's
+/// duration pass, no audio), lays the
+/// lines on scene-relative cues, stretches each scene to hold its speech, and cuts the speech into
+/// subtitle cues. The audio itself is made later, a scene at a time (`core_sound.blood`), by
+/// `speak`; the two must agree on a line's length and word times.
+///
+/// Layout rule inside a scene: a cursor starts at `LEAD_S` (or at 0 when the script opens the scene
+/// with its own timed silence). A spoken line starts at the cursor and moves it past the line's
+/// audio plus `GAP_SAME_S` / `GAP_TURN_S`. A direction with seconds moves the cursor by that much.
+/// The scene lasts `max(target length, cursor + TAIL_S)`.
+namespace bloodshot.opera
+
+priv const LEAD_S: f64 = 1.2
+priv const GAP_SAME_S: f64 = 0.45
+priv const GAP_TURN_S: f64 = 0.75
+priv const TAIL_S: f64 = 1.6
+/// Subtitle rows hold at most this many characters; a cue shows at most two rows.
+priv const ROW_CHARS: u64 = 42
+/// Empty screen between one subtitle cue and the next.
+priv const CUE_GAP_S: f32 = 0.07
+priv const TITLE_S: f64 = 8.0
+priv const CREDITS_S: f64 = 16.0
+
+@derive(Copy)
+pub struct WordTime {
+    pub start_s: f32
+    pub end_s: f32
+}
+
+/// One synthesized line: stereo audio and when each whitespace-separated word sounds in it.
+pub struct Speech {
+    pub buffer: audio.Buffer
+    pub words: Vec<WordTime>
+}
+
+/// One subtitle on screen: up to two rows, a speaker, and film times in seconds.
+pub struct Cue {
+    pub speaker: str
+    pub row_a: str
+    pub row_b: str = ""
+    pub start_s: f32
+    pub end_s: f32
+    /// First cue of its spoken line: the speaker label fades in with it.
+    pub first: bool = false
+}
+
+/// When each word of a line sounds and how long the whole line is: the layout's view of a line.
+pub struct SpeechTiming {
+    pub words: Vec<WordTime>
+    pub len_s: f64
+}
+
+/// A spoken line placed on the film clock. Its audio is `speak(text, speaker, note)`.
+pub struct Spoken {
+    pub speaker: str
+    pub note: str
+    pub text: str
+    /// Film time of the line's first sample, and its length.
+    pub start_s: f64
+    pub len_s: f64
+    pub words: Vec<WordTime>
+}
+
+pub fn Spoken.end_s(l: Spoken) -> f64 { l.start_s + l.len_s }
+
+pub struct TimedScene {
+    pub id: str
+    pub kind: str
+    pub act: u64
+    pub start_s: f64
+    pub len_s: f64
+    pub cut_in: bool
+    pub seed: u64
+    /// Cues of this scene are `cues[cue_first..cue_end]`.
+    pub cue_first: u64 = 0
+    pub cue_end: u64 = 0
+    /// Spoken lines of this scene are `lines[line_first..line_end]`.
+    pub line_first: u64 = 0
+    pub line_end: u64 = 0
+}
+
+pub struct Timeline {
+    pub title: str = ""
+    pub acts: Vec<str> = []
+    pub scenes: Vec<TimedScene> = []
+    pub lines: Vec<Spoken> = []
+    pub cues: Vec<Cue> = []
+    pub total_s: f64 = 0.0
+}
+
+priv fn hash_str(s: str) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    for i in 0..s.len { h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x0000_0100_0000_01B3u64) }
+    h
+}
+
+priv fn split_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for raw in text.split(" ") {
+        let w = raw.trim()
+        if w.len > 0 { words.push(w.clone()) }
+    }
+    words
+}
+
+// ── Speech ───────────────────────────────────────────────────────────────────
+
+/// Who speaks with which voice, and how the line reaches us. The narrator is the archive itself;
+/// everyone else is a transmission or a recording, so their lines carry some radio. Delivery
+/// notes from the script pick out the special cases.
+priv fn voice_for(speaker: str, note: str, scene: str, text: str) -> (bloodshot.SpeechVoice, bloodshot.SpeechOptions) {
+    let plain = bloodshot.SpeechOptions {}
+    if speaker == "NARRATOR" {
+        // The last line of the film is the rhyme, said at the pace Tam said it, and for that one
+        // line the archive voice leans toward Moth's: longer pauses, a trace of the octave below, wider.
+        if scene.starts_with("a5s6") && text.starts_with("One for the window") {
+            let tam = bloodshot.SpeechVoice.child()
+            return (bloodshot.SpeechVoice { rate: tam.rate, pause: 1.25, sub: 0.25, wide: 0.3, ..bloodshot.SpeechVoice.narrator() }, plain)
+        }
+        return (bloodshot.SpeechVoice.narrator(), plain)
+    }
+    if speaker == "CRADLE" { return (bloodshot.SpeechVoice.machine(), bloodshot.SpeechOptions { radio: 0.15 }) }
+    if speaker == "MOTH" {
+        // The whole sky says it: no radio, unless we are hearing a recording of it.
+        // By Act V it has had some practice: a little quicker and surer.
+        let o = if note.contains("recording") { bloodshot.SpeechOptions { radio: 0.5 } }
+            else if scene.starts_with("a5") { bloodshot.SpeechOptions { rate: 1.1 } } else { plain }
+        return (bloodshot.SpeechVoice.vast_child(), o)
+    }
+    if speaker == "TAM" {
+        // The message is a small tinny radio; live, a year later, he is a little lower and clearer.
+        let o = if note.contains("live") { bloodshot.SpeechOptions { radio: 0.45, pitch: 0.95 } } else { bloodshot.SpeechOptions { radio: 0.6 } }
+        return (bloodshot.SpeechVoice.child(), o)
+    }
+    let voice = if speaker == "IDRIS" { bloodshot.SpeechVoice.captain() } else if speaker == "WREN" { bloodshot.SpeechVoice.pilot() }
+        else if speaker == "PELL" { bloodshot.SpeechVoice.engineer() } else if speaker == "ORU" { bloodshot.SpeechVoice.diplomat() }
+        else if speaker == "ROOK" { bloodshot.SpeechVoice.antagonist() } else { bloodshot.SpeechVoice.narrator() }
+    // Idris's last line: the signal fails, and her last words stretch and fall into a hum.
+    if note.contains("signal failing") {
+        return (voice, bloodshot.SpeechOptions { radio: 0.55, static_db: -27.0, drift_words: 4u32, hum_s: IDRIS_HUM_S })
+    }
+    if note.contains("channel failing") { return (voice, bloodshot.SpeechOptions { radio: 0.6, static_db: -26.0 }) }
+    if note.contains("private channel") { return (voice, bloodshot.SpeechOptions { radio: 0.5 }) }
+    (voice, bloodshot.SpeechOptions { radio: 0.35 })
+}
+
+/// The hum Idris's last word leaves. It is not part of the line's laid-out length: it rings on
+/// through the silence the script gives it, under the music.
+priv const IDRIS_HUM_S: f32 = 6.0
+
+/// Word times for the script's own (whitespace) words from the synth's. They normally agree one
+/// for one; when the synth splits a line differently the words are spread across the line.
+priv fn word_times(text: str, spoken: [bloodshot.SpeechWord], len_s: f64) -> Vec<WordTime> {
+    let n = split_words(text).len()
+    let out: Vec<WordTime> = []
+    if spoken.len == n {
+        for i in 0..n { out.push(WordTime { start_s: (spoken[i].start_ns.to_f64() * 1.0e-9).to_f32(), end_s: (spoken[i].end_ns.to_f64() * 1.0e-9).to_f32() }) }
+        return out
+    }
+    for i in 0..n {
+        out.push(WordTime { start_s: (len_s * i.to_f64() / n.to_f64()).to_f32(), end_s: (len_s * (i + 1).to_f64() / n.to_f64()).to_f32() })
+    }
+    out
+}
+
+/// The duration-only pass: word times and length of a line without making its audio. It agrees
+/// exactly with what `speak` renders for the same line.
+pub fn speak_timing(synth: bloodshot.SpeechSynth, text: str, speaker: str, note: str, scene: str) -> SpeechTiming {
+    let (voice, o) = voice_for(speaker, note, scene, text)
+    let t = synth.timing(text, voice, o)
+    let len_s = std.num.max<f64>(0.1, t.duration_ns.to_f64() * 1.0e-9 - o.hum_s.to_f64())
+    SpeechTiming { words: word_times(text, t.words.view_of(), len_s), len_s }
+}
+
+/// One line as audio, from the engine's speech synthesizer (`bloodshot.SpeechSynth`). Called per
+/// scene, off the main thread, while the film plays.
+pub fn speak(synth: bloodshot.SpeechSynth, text: str, speaker: str, note: str, scene: str) -> Speech {
+    let (voice, o) = voice_for(speaker, note, scene, text)
+    let made = synth.speak(text, voice, o)
+    let len_s = std.num.max<f64>(0.1, made.duration_ns().to_f64() * 1.0e-9 - o.hum_s.to_f64())
+    let words = word_times(text, made.words.view_of(), len_s)
+    Speech { buffer: made.buffer, words: move words }
+}
+
+pub fn Speech.len_s(s: Speech) -> f64 { s.buffer.frames().to_f64() / s.buffer.sample_rate.to_f64() }
+
+// ── Subtitles ────────────────────────────────────────────────────────────────
+
+priv fn join_words(words: [str], from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        if i > from { out.push(" ") }
+        out.push(words[i])
+    }
+    out
+}
+
+priv fn span_chars(words: [str], from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { n += words[i].len + 1 }
+    if n > 0 { n - 1 } else { 0 }
+}
+
+priv fn ends_sentence(w: str) -> bool {
+    let b = w.byte(w.len - 1)
+    b == '.' || b == '?' || b == '!'
+}
+
+/// Cuts one spoken line into cues of at most two balanced rows of `ROW_CHARS`. A cue ends at a
+/// sentence end where it can, takes whole short sentences together, and is timed from the first to
+/// the last of its words; it holds until the next cue of the same line starts.
+priv fn cues_for(speaker: str, text: str, at_s: f64, speech: SpeechTiming, mut out: Vec<Cue>) {
+    let words = split_words(text)
+    let n = std.num.min<u64>(words.len(), speech.words.len())
+    if n == 0 { return }
+    let first_cue = out.len()
+    let cap = ROW_CHARS * 2 - 4
+    let from: u64 = 0
+    while from < n {
+        // Take whole sentences while they fit; a sentence that never fits breaks at the last word that does.
+        let to = from
+        let best = from
+        while to < n && span_chars(words.view_of(), from, to + 1) <= cap {
+            to += 1
+            if ends_sentence(words[to - 1]) { best = to }
+        }
+        if to == n { best = n }
+        if best == from { best = if to > from { to } else { from + 1 } }
+        // Two rows split at the word boundary nearest the middle.
+        let split = best
+        if span_chars(words.view_of(), from, best) > ROW_CHARS {
+            let score: u64 = 1000000
+            for k in (from + 1)..best {
+                let a = span_chars(words.view_of(), from, k)
+                let b = span_chars(words.view_of(), k, best)
+                if a > ROW_CHARS || b > ROW_CHARS { continue }
+                // Balance the rows, but lean toward breaking after punctuation.
+                let last = words[k - 1].byte(words[k - 1].len - 1)
+                let soft = last == ',' || last == ';' || last == ':' || last == '.' || last == '?' || last == '!'
+                let d = (if a > b { a - b } else { b - a }) + (if soft { 0u64 } else { 12u64 })
+                if d < score { score = d; split = k }
+            }
+            if split == best {
+                // No balanced split fits: fall back to a full first row and carry the rest forward.
+                split = from + 1
+                while split < best && span_chars(words.view_of(), from, split + 1) <= ROW_CHARS { split += 1 }
+                let end = split
+                while end < best && span_chars(words.view_of(), split, end + 1) <= ROW_CHARS { end += 1 }
+                best = end
+            }
+        }
+        out.push(Cue {
+            speaker: speaker.clone(), row_a: join_words(words.view_of(), from, split)
+            row_b: if split < best { join_words(words.view_of(), split, best) } else { "" }
+            start_s: (at_s + speech.words[from].start_s.to_f64()).to_f32()
+            end_s: (at_s + speech.words[best - 1].end_s.to_f64() + 0.35).to_f32()
+            first: from == 0
+        })
+        from = best
+    }
+    // A cue leaves the screen a few frames before the next arrives (from this line or the one
+    // before it), so two cues are never drawn in the same frame and no text appears to jump.
+    for i in first_cue..out.len() {
+        if i + 1 < out.len() { out[i].end_s = out[i + 1].start_s - CUE_GAP_S }
+    }
+    if first_cue > 0 && out[first_cue - 1].end_s > out[first_cue].start_s - CUE_GAP_S {
+        out[first_cue - 1].end_s = out[first_cue].start_s - CUE_GAP_S
+    }
+}
+
+// ── Build ────────────────────────────────────────────────────────────────────
+
+priv fn push_card(mut tl: Timeline, id: str, len_s: f64, act: u64) {
+    let n = tl.cues.len()
+    let l = tl.lines.len()
+    tl.scenes.push(TimedScene {
+        id: id.clone(), kind: id.clone(), act, start_s: tl.total_s, len_s, cut_in: false, seed: hash_str(id)
+        cue_first: n, cue_end: n, line_first: l, line_end: l
+    })
+    tl.total_s += len_s
+}
+
+/// Lays `script` on the clock. The title card follows the first scene (a cold open); the credits close the film.
+pub fn Timeline.build(script: Script) -> Timeline {
+    let tl = Timeline { title: script.title.clone(), acts: script.acts.clone() }
+    let synth = bloodshot.SpeechSynth.new()
+    for si in 0..script.scenes.len() {
+        let sc = script.scenes[si]
+        let start = tl.total_s
+        let cue_first = tl.cues.len()
+        let line_first = tl.lines.len()
+        let cursor: f64 = if sc.items.len() > 0 && sc.items[0].speaker.len == 0 { 0.0 } else { LEAD_S }
+        let prev = ""
+        for item in sc.items {
+            if item.speaker.len == 0 { cursor += item.pause_s.to_f64(); prev = ""; continue }
+            if prev.len > 0 { cursor += if prev == item.speaker { GAP_SAME_S } else { GAP_TURN_S } }
+            let speech = speak_timing(synth, item.text, item.speaker, item.note, sc.id)
+            let len = speech.len_s
+            cues_for(item.speaker, item.text, start + cursor, speech, mut tl.cues)
+            tl.lines.push(Spoken {
+                speaker: item.speaker.clone(), note: item.note.clone(), text: item.text.clone()
+                start_s: start + cursor, len_s: len, words: move speech.words
+            })
+            cursor += len
+            prev = item.speaker.clone()
+        }
+        let len_s = std.num.max<f64>(sc.target_s.to_f64(), cursor + TAIL_S)
+        tl.scenes.push(TimedScene {
+            id: sc.id.clone(), kind: sc.kind.clone(), act: sc.act, start_s: start, len_s, cut_in: sc.cut_in
+            seed: hash_str(sc.id), cue_first, cue_end: tl.cues.len(), line_first, line_end: tl.lines.len()
+        })
+        tl.total_s += len_s
+        if si == 0 { push_card(mut tl, "title", TITLE_S, sc.act) }
+    }
+    let last_act = if tl.acts.is_empty() { 0 } else { tl.acts.len() - 1 }
+    push_card(mut tl, "credits", CREDITS_S, last_act)
+    tl
+}
+
+/// Index of the scene playing at film time `t_s`.
+pub fn Timeline.scene_at(tl: Timeline, t_s: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = tl.scenes.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if tl.scenes[mid].start_s <= t_s { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// A plain-text table of the laid-out film, for `OPERA_DUMP=1`; `cues` adds every subtitle cue with
+/// its film times (`OPERA_DUMP=2`), to check the subtitles against a transcript of the mix.
+pub fn Timeline.describe(tl: Timeline, cues: bool) -> str {
+    let out = "opera: ${tl.scenes.len()} scenes, ${tl.lines.len()} lines, ${tl.cues.len()} cues, ${bloodshot.measure.fmt_f(tl.total_s, 1u32)} s"
+    for sc in tl.scenes {
+        out.push("\n  ${bloodshot.measure.fmt_f(sc.start_s, 2u32)}  +${bloodshot.measure.fmt_f(sc.len_s, 2u32)}  ${sc.id}  kind=${sc.kind}${if sc.cut_in { "  cut" } else { "" }}")
+        if cues {
+            for i in sc.cue_first..sc.cue_end {
+                let q = tl.cues[i]
+                out.push("\n    cue ${bloodshot.measure.fmt_f(q.start_s.to_f64(), 2u32)} ${bloodshot.measure.fmt_f(q.end_s.to_f64(), 2u32)} ${q.speaker}: ${q.row_a} ${q.row_b}")
+            }
+        }
+    }
+    out
+}

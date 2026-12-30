@@ -1,0 +1,313 @@
+/// Speech synthesizer signal core: a cascade/parallel formant synthesizer in the Klatt tradition,
+/// rendered at 24 kHz from 2 ms control frames and upsampled to 48 kHz.
+/// - Voiced source: a polynomial glottal-flow-derivative pulse (open phase `2x - 3x^2`, abrupt closure
+///   band-limited with polyBLEP) with per-period jitter, shimmer, flutter, tremor, diplophonic
+///   roughness, an optional sub-octave, and a spectral-tilt low-pass.
+/// - Noise sources: aspiration (pitch-synchronously gated when voiced) through the cascade, and
+///   frication/burst noise through three tunable band-pass resonators plus a bypass path.
+/// - Tract: nasal pole/zero pair, then eight cascade formant resonators (F1-F3 moving, F4-F8 fixed per voice).
+namespace bloodshot
+
+priv const TTS_SR: f32 = 24000.0
+priv const TTS_FRAME: u64 = 48
+priv const TTS_FRAME_MS: f32 = 2.0
+
+priv const TP_F0: u64 = 0
+priv const TP_AV: u64 = 1
+priv const TP_BAR: u64 = 2
+priv const TP_ASP: u64 = 3
+priv const TP_NAS: u64 = 4
+priv const TP_FA: u64 = 5
+priv const TP_F: u64 = 9
+priv const TP_B: u64 = 12
+priv const TP_FC: u64 = 15
+priv const TP_FW: u64 = 18
+priv const TP_COUNT: u64 = 21
+
+priv const TTS_FRIC_GAIN: f32 = 3.2
+priv const TTS_ASP_GAIN: f32 = 3.0
+priv const TTS_BAR_GAIN: f32 = 2.5
+
+/// Two-pole resonator with unity gain at DC (Klatt's formant building block).
+@derive(Copy)
+priv struct SpeechReson {
+    a: f32 = 1.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    y1: f32 = 0.0
+    y2: f32 = 0.0
+}
+
+priv fn SpeechReson.tune(mut r: SpeechReson, hz: f32, bw: f32) {
+    let f = audio.clamp_f32(hz, 60.0, TTS_SR * 0.46)
+    let rad = std.f32.exp(-audio.PI_F32 * bw / TTS_SR)
+    r.c = -(rad * rad)
+    r.b = 2.0 * rad * std.f32.cos(audio.TAU_F32 * f / TTS_SR)
+    r.a = 1.0 - r.b - r.c
+}
+
+@inline
+priv fn SpeechReson.step(mut r: SpeechReson, x: f32) -> f32 {
+    let y = r.a * x + r.b * r.y1 + r.c * r.y2 + audio.DENORM_BIAS
+    r.y2 = r.y1
+    r.y1 = y
+    y
+}
+
+/// Two-zero anti-resonator, the exact inverse of a `SpeechReson` at the same tuning.
+@derive(Copy)
+priv struct SpeechZero {
+    a: f32 = 1.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    x1: f32 = 0.0
+    x2: f32 = 0.0
+}
+
+priv fn SpeechZero.tune(mut z: SpeechZero, hz: f32, bw: f32) {
+    let r = SpeechReson {}
+    r.tune(hz, bw)
+    z.a = 1.0 / r.a
+    z.b = -r.b / r.a
+    z.c = -r.c / r.a
+}
+
+@inline
+priv fn SpeechZero.step(mut z: SpeechZero, x: f32) -> f32 {
+    let y = z.a * x + z.b * z.x1 + z.c * z.x2
+    z.x2 = z.x1
+    z.x1 = x
+    y
+}
+
+/// Band-pass resonator with unit peak gain and zeros at DC and Nyquist (frication colour).
+@derive(Copy)
+priv struct SpeechBand {
+    g: f32 = 0.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    x1: f32 = 0.0
+    x2: f32 = 0.0
+    y1: f32 = 0.0
+    y2: f32 = 0.0
+}
+
+priv fn SpeechBand.tune(mut r: SpeechBand, hz: f32, bw: f32) {
+    let f = audio.clamp_f32(hz, 200.0, TTS_SR * 0.45)
+    let w = audio.clamp_f32(bw, 100.0, 5000.0)
+    let rad = std.f32.exp(-audio.PI_F32 * w / TTS_SR)
+    r.c = -(rad * rad)
+    r.b = 2.0 * rad * std.f32.cos(audio.TAU_F32 * f / TTS_SR)
+    r.g = (1.0 - rad * rad) * 0.5
+}
+
+@inline
+priv fn SpeechBand.step(mut r: SpeechBand, x: f32) -> f32 {
+    let y = r.g * (x - r.x2) + r.b * r.y1 + r.c * r.y2 + audio.DENORM_BIAS
+    r.x2 = r.x1
+    r.x1 = x
+    r.y2 = r.y1
+    r.y1 = y
+    y
+}
+
+@inline
+priv fn speech_noise(mut s: u32) -> f32 {
+    // xorshift32, mapped to [-1, 1).
+    s = s ^ (s << 13)
+    s = s ^ (s >> 17)
+    s = s ^ (s << 5)
+    (s >> 8).to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+/// Renders `frames` control frames of `TP_COUNT` parameters each (`tr`) to 24 kHz mono samples.
+priv fn speech_render(tr: [f32], frames: u64, v: SpeechVoice) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(frames * TTS_FRAME, 0.0)
+    let scale = audio.clamp_f32(v.tract, 0.6, 1.6)
+    let nz = SpeechZero {}
+    let np = SpeechReson {}
+    let r1 = SpeechReson {}
+    let r2 = SpeechReson {}
+    let r3 = SpeechReson {}
+    let r4 = SpeechReson {}
+    let r5 = SpeechReson {}
+    let r6 = SpeechReson {}
+    let r7 = SpeechReson {}
+    let r8 = SpeechReson {}
+    r4.tune(3500.0 * scale + v.f4_shift, 250.0)
+    r5.tune(4500.0 * scale + v.f4_shift, 300.0)
+    r6.tune(5600.0 * scale, 500.0)
+    r7.tune(6700.0 * scale, 700.0)
+    r8.tune(7800.0 * scale, 900.0)
+    let fnp = 270.0 * scale
+    np.tune(fnp, 100.0)
+    let k1 = SpeechBand {}
+    let k2 = SpeechBand {}
+    let k3 = SpeechBand {}
+
+    let seed: u32 = ((v.seed ^ (v.seed >> 32)) & 0xFFFF_FFFFu64).to_u32() | 1u32
+    let rng: u32 = seed
+    let phase: f32 = 0.0
+    let sub_phase: f32 = 0.0
+    let jit: f32 = 1.0
+    let shim: f32 = 1.0
+    let odd = false
+    let oq = audio.clamp_f32(v.open, 0.3, 0.85)
+    let tilt_hz = 9000.0 * (1.0 - audio.clamp_f32(v.tilt, 0.0, 1.0)) + 700.0
+    let tilt_k = 1.0 - std.f32.exp(-audio.TAU_F32 * tilt_hz / TTS_SR)
+    let bar_k = 1.0 - std.f32.exp(-audio.TAU_F32 * 420.0 / TTS_SR)
+    let g_lp: f32 = 0.0
+    let bar_lp: f32 = 0.0
+    let bar_lp2: f32 = 0.0
+    let n_prev: f32 = 0.0
+    let asp_prev: f32 = 0.0
+    let ring_phase: f32 = 0.0
+    let dc_x: f32 = 0.0
+    let dc_y: f32 = 0.0
+    let inv = 1.0 / TTS_FRAME.to_f32()
+    let breath = audio.clamp_f32(v.breath, 0.0, 1.0)
+    let rough = audio.clamp_f32(v.rough, 0.0, 1.0)
+    let sub = audio.clamp_f32(v.sub, 0.0, 1.0)
+    // More glottal pulses per second make a higher voice louder; keep its consonant noise in proportion.
+    let noise_comp = audio.clamp_f32(std.f32.sqrt(v.pitch_hz / 110.0), 0.85, 1.7)
+    let asp_gain = TTS_ASP_GAIN * noise_comp
+    let fric_gain = TTS_FRIC_GAIN * noise_comp
+
+    for fi in 0..frames {
+        let p = fi * TP_COUNT
+        let q = if fi + 1 < frames { p + TP_COUNT } else { p }
+        r1.tune(tr[p + TP_F] * scale, tr[p + TP_B])
+        r2.tune(tr[p + TP_F + 1] * scale, tr[p + TP_B + 1])
+        r3.tune(tr[p + TP_F + 2] * scale, tr[p + TP_B + 2])
+        nz.tune(fnp + tr[p + TP_NAS] * 190.0 * scale, 100.0)
+        k1.tune(tr[p + TP_FC] * scale, tr[p + TP_FW])
+        k2.tune(tr[p + TP_FC + 1] * scale, tr[p + TP_FW + 1])
+        k3.tune(tr[p + TP_FC + 2] * scale, tr[p + TP_FW + 2])
+
+        let av = tr[p + TP_AV]
+        let d_av = (tr[q + TP_AV] - av) * inv
+        let bar = tr[p + TP_BAR]
+        let d_bar = (tr[q + TP_BAR] - bar) * inv
+        let asp = tr[p + TP_ASP]
+        let d_asp = (tr[q + TP_ASP] - asp) * inv
+        let fa0 = tr[p + TP_FA]
+        let d_fa0 = (tr[q + TP_FA] - fa0) * inv
+        let fa1 = tr[p + TP_FA + 1]
+        let d_fa1 = (tr[q + TP_FA + 1] - fa1) * inv
+        let fa2 = tr[p + TP_FA + 2]
+        let d_fa2 = (tr[q + TP_FA + 2] - fa2) * inv
+        let fab = tr[p + TP_FA + 3]
+        let d_fab = (tr[q + TP_FA + 3] - fab) * inv
+
+        let t_s = fi.to_f32() * (TTS_FRAME_MS * 0.001)
+        let wob = audio.fast_sin01(audio.wrap01(t_s * 12.7)) + audio.fast_sin01(audio.wrap01(t_s * 7.1)) + audio.fast_sin01(audio.wrap01(t_s * 4.7))
+        let trem = audio.fast_sin01(audio.wrap01(t_s * 5.3))
+        let f0 = tr[p + TP_F0] * (1.0 + v.flutter * 0.006 * wob) * (1.0 + v.tremor * 0.035 * trem)
+        let trem_amp = 1.0 + v.tremor * 0.12 * trem
+        let inc0 = audio.clamp_f32(f0, 30.0, 900.0) / TTS_SR
+        let voiced_frame = av > 0.001 || bar > 0.001 || tr[q + TP_AV] > 0.001 || tr[q + TP_BAR] > 0.001
+        let base = fi * TTS_FRAME
+
+        for s in 0..TTS_FRAME {
+            let n = speech_noise(mut rng)
+            let n2 = speech_noise(mut rng)
+            let g: f32 = 0.0
+            let gate: f32 = 1.0
+            let fgate: f32 = 1.0
+            if voiced_frame {
+                let inc = inc0 * jit
+                phase += inc
+                if phase >= 1.0 {
+                    phase -= 1.0
+                    odd = !odd
+                    let r_a = speech_noise(mut rng)
+                    let r_b = speech_noise(mut rng)
+                    jit = 1.0 + v.jitter * r_a
+                    shim = 1.0 + v.shimmer * r_b
+                    if odd {
+                        jit = jit * (1.0 + 0.08 * rough)
+                        shim = shim * (1.0 - 0.40 * rough)
+                    }
+                }
+                if phase < oq {
+                    let x = phase / oq
+                    g = 2.0 * x - 3.0 * x * x
+                } else {
+                    gate = 0.25
+                    fgate = 0.45
+                }
+                g += 0.5 * audio.poly_blep(audio.wrap01(phase - oq + 1.0), inc)
+                if sub > 0.0 {
+                    sub_phase += inc * 0.5
+                    if sub_phase >= 1.0 { sub_phase -= 1.0 }
+                    let gs: f32 = if sub_phase < oq * 0.5 {
+                        let xs = sub_phase / (oq * 0.5)
+                        2.0 * xs - 3.0 * xs * xs
+                    } else { 0.0 }
+                    g += sub * (gs + 0.5 * audio.poly_blep(audio.wrap01(sub_phase - oq * 0.5 + 1.0), inc * 0.5))
+                }
+                g = g * shim
+            } else {
+                phase = 0.0
+            }
+            g_lp += tilt_k * (g - g_lp)
+            bar_lp += bar_k * (g - bar_lp)
+            bar_lp2 += bar_k * (bar_lp - bar_lp2)
+            // Aspiration is differenced (+6 dB/oct) so it excites the upper formants, as breath does.
+            let an = n - 0.9 * asp_prev
+            asp_prev = n
+            let src = g_lp * av * trem_amp + bar_lp2 * bar * TTS_BAR_GAIN + an * gate * (asp + breath * av) * asp_gain
+            let y0 = np.step(nz.step(src))
+            let y = r8.step(r7.step(r6.step(r5.step(r4.step(r3.step(r2.step(r1.step(y0))))))))
+
+            let fn_in = n2 * fgate
+            let fr = fa0 * k1.step(fn_in) + fa1 * k2.step(fn_in) + fa2 * k3.step(fn_in) + fab * (fn_in + 0.3 * n_prev)
+            n_prev = fn_in
+            let mix = y + fr * fric_gain
+            if v.ring_mix > 0.0 {
+                ring_phase = audio.wrap01(ring_phase + v.ring_hz / TTS_SR)
+                mix = mix * (1.0 - v.ring_mix + v.ring_mix * audio.fast_sin01(ring_phase))
+            }
+            // DC blocker (about 30 Hz).
+            let hp = mix - dc_x + 0.992 * dc_y
+            dc_x = mix
+            dc_y = hp
+            out[base + s] = hp
+
+            av += d_av
+            bar += d_bar
+            asp += d_asp
+            fa0 += d_fa0
+            fa1 += d_fa1
+            fa2 += d_fa2
+            fab += d_fab
+        }
+    }
+    out
+}
+
+/// Doubles the sample rate of `x` with a 32-tap Blackman-windowed half-band interpolator.
+priv fn speech_upsample2(x: [f32]) -> Vec<f32> {
+    let n = x.len()
+    let out: Vec<f32> = Vec.filled(n * 2, 0.0)
+    let taps: [f32; 16] = [0.0; 16]
+    // Odd-phase taps: sinc((2j - 1) / 2) for j = -7..8, symmetric around the half sample.
+    for j in 0..16 {
+        let d = (j.to_f32() - 7.5)
+        let arg = audio.PI_F32 * d
+        let sinc = std.f32.sin(arg) / arg
+        let u = (j.to_f32() + 0.5) / 16.0
+        let w = 0.42 - 0.5 * std.f32.cos(audio.TAU_F32 * u) + 0.08 * std.f32.cos(2.0 * audio.TAU_F32 * u)
+        taps[j] = sinc * w
+    }
+    for i in 0..n {
+        out[i * 2] = x[i]
+        let acc: f32 = 0.0
+        for j in 0..16 {
+            let k = i + j
+            if k >= 7 && k - 7 < n { acc += taps[j] * x[k - 7] }
+        }
+        out[i * 2 + 1] = acc
+    }
+    out
+}

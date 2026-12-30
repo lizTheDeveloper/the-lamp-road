@@ -1,0 +1,817 @@
+/// Opera kit · small ships: the survey ship Candle, Wren's scout and the refuge ship Heron.
+///
+/// Every ship is built nose toward local -Z, +Y up, at hero size (Candle ~9 units long, the
+/// scout ~3.4, Heron ~26) and placed with `place` (uniform scale allowed). Hull pieces are
+/// baked per paint, lights per circuit, so each circuit has its own dimmer.
+namespace bloodshot.opera_kit
+
+@derive(Copy)
+pub struct SmallShips {
+    priv candle_hull: bloodshot.MeshId
+    priv candle_trim: bloodshot.MeshId
+    priv candle_dark: bloodshot.MeshId
+    priv candle_lamp: bloodshot.MeshId
+    priv candle_windows: bloodshot.MeshId
+    priv candle_running: bloodshot.MeshId
+    priv candle_engine: bloodshot.MeshId
+    priv scout_hull: bloodshot.MeshId
+    priv scout_dark: bloodshot.MeshId
+    priv scout_lamp: bloodshot.MeshId
+    priv scout_engine: bloodshot.MeshId
+    priv heron_hull: bloodshot.MeshId
+    priv heron_dark: bloodshot.MeshId
+    priv heron_win_a: bloodshot.MeshId
+    priv heron_win_b: bloodshot.MeshId
+    priv heron_hero: bloodshot.MeshId
+    priv heron_figure: bloodshot.MeshId
+    priv heron_room: bloodshot.Map3D
+    priv box: bloodshot.MeshId
+    priv ball: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+    priv halo: bloodshot.VolId
+}
+
+// ── Candle ───────────────────────────────────────────────────────────────────
+
+priv const CANDLE_Z: [f32; 9] = [-4.05, -3.75, -3.0, -1.6, 0.2, 1.6, 2.7, 3.4, 3.7]
+priv const CANDLE_R: [f32; 9] = [0.78, 0.92, 1.18, 1.36, 1.36, 1.22, 0.98, 0.72, 0.5]
+
+/// Hull radius at `z` along the Candle's body.
+priv fn candle_radius(z: f32) -> f32 {
+    for i in 0u64..8u64 {
+        if z <= CANDLE_Z[i + 1u64] {
+            let t = sat((z - CANDLE_Z[i]) / (CANDLE_Z[i + 1u64] - CANDLE_Z[i]))
+            return mixf(CANDLE_R[i], CANDLE_R[i + 1u64], t)
+        }
+    }
+    CANDLE_R[8]
+}
+
+/// A small box sitting on the body of revolution at (z, angle), `h` proud of the skin.
+priv fn candle_stud(mut m: bloodshot.Mesh3D, z: f32, ang: f32, w: f32, h: f32, l: f32) {
+    let r = candle_radius(z)
+    let radial = v(std.f32.cos(ang), std.f32.sin(ang), 0.0)
+    let xf = bloodshot.Transform3D { x: v(-std.f32.sin(ang), std.f32.cos(ang), 0.0), y: radial, z: v(0.0, 0.0, 1.0), origin: radial.mul(r + h * 0.35).add(v(0.0, 0.0, z)) }
+    m.push_box_xform(v(w, h, l), xf, 1.0)
+}
+
+/// A raised band around the body at `z`.
+priv fn candle_band(mut m: bloodshot.Mesh3D, z: f32, width: f32, proud: f32) {
+    stellar_tube(mut m, v(0.0, 0.0, z), v(0.0, 0.0, z + width), candle_radius(z) + proud, candle_radius(z + width) + proud, 32u64)
+}
+
+priv fn candle_hull_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    stellar_spindle(mut m, CANDLE_Z, CANDLE_R, 40u64)
+    // Bridge hump.
+    m.push_beveled_box(v(1.25, 0.62, 2.0), 0.16, 3u64, bloodshot.Transform3D.at(v(0.0, 1.42, -1.25)))
+    m.push_beveled_box(v(0.8, 0.3, 1.1), 0.1, 3u64, bloodshot.Transform3D.at(v(0.0, 1.5, 0.35)))
+    // Engine pods on stub wings.
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_taper(mut m, v(sx * 1.2, -0.1, 1.2), 0.9, 0.22, v(sx * 1.2, -0.1, 2.9), 1.1, 0.16)
+    }
+    // Belly keel.
+    stellar_taper(mut m, v(0.0, -1.3, -1.9), 0.5, 0.25, v(0.0, -1.45, 0.4), 0.9, 0.5)
+    stellar_taper(mut m, v(0.0, -1.45, 0.4), 0.9, 0.5, v(0.0, -1.2, 2.2), 0.6, 0.3)
+    m
+}
+
+/// The two engine pods, as their own solid so they can be offset from the axis.
+priv fn candle_pod(sx: f32) -> bloodshot.Mesh3D {
+    let pod = bloodshot.Mesh3D {}
+    stellar_spindle(mut pod, [0.4, 0.75, 1.6, 3.2, 3.75], [0.22, 0.46, 0.52, 0.5, 0.42], 20u64)
+    let out = bloodshot.Mesh3D {}
+    out.push_mesh(pod, bloodshot.Transform3D.at(v(sx * 1.95, -0.1, 0.0)))
+    out
+}
+
+priv fn candle_trim_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Painted bands and the pod noses.
+    candle_band(mut m, -3.05, 0.34, 0.025)
+    candle_band(mut m, 1.75, 0.22, 0.025)
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_tube(mut m, v(sx * 1.95, -0.1, 0.72), v(sx * 1.95, -0.1, 1.05), 0.475, 0.535, 20u64)
+        stellar_box(mut m, v(sx * 0.66, 1.42, -1.25), v(0.03, 0.2, 1.7))
+    }
+    m
+}
+
+priv fn candle_dark_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Lamp cowl: a dark ring holding the lamp, with four prongs.
+    stellar_tube(mut m, v(0.0, 0.0, -4.32), v(0.0, 0.0, -4.0), 0.84, 0.84, 32u64)
+    stellar_tube(mut m, v(0.0, 0.0, -4.02), v(0.0, 0.0, -3.9), 0.62, 0.80, 32u64)
+    for j in 0u64..4u64 {
+        let a = TAU * (j.to_f32() + 0.5) / 4.0
+        let d = v(std.f32.cos(a), std.f32.sin(a), 0.0)
+        stellar_tube(mut m, d.mul(0.82).add(v(0.0, 0.0, -4.1)), d.mul(0.06).add(v(0.0, 0.0, -4.8)), 0.03, 0.022, 8u64)
+    }
+    stellar_tube(mut m, v(0.0, 0.0, -4.86), v(0.0, 0.0, -4.76), 0.05, 0.09, 12u64)
+    // Panel seams.
+    let seams: [f32; 7] = [-2.4, -1.7, -0.7, 0.3, 1.1, 2.3, 3.0]
+    for j in 0u64..7u64 { candle_band(mut m, seams[j], 0.03, 0.012) }
+    // Scattered hatches, boxes and vents on the skin.
+    for j in 0u64..150u64 {
+        let z = rng(seed, j, 1u64, -2.9, 3.2)
+        let a = rng(seed, j, 2u64, 0.0, TAU)
+        // Keep the bridge (top) and keel (bottom) clear.
+        let up = std.f32.sin(a)
+        if up < 0.82 && up > -0.85 {
+            let w = rng(seed, j, 3u64, 0.07, 0.34)
+            let l = rng(seed, j, 4u64, 0.08, 0.5)
+            let h = rng(seed, j, 5u64, 0.02, 0.09)
+            candle_stud(mut m, z, a, w, h, l)
+        }
+    }
+    // Pipes along the flanks.
+    for j in 0u64..6u64 {
+        let a = rng(seed, j, 11u64, -0.6, 0.6) + (if (j & 1u64) == 0u64 { 0.0 } else { PI })
+        let z0 = rng(seed, j, 12u64, -2.6, -0.4)
+        let z1 = z0 + rng(seed, j, 13u64, 1.2, 3.0)
+        let steps = 8u64
+        for q in 0u64..steps {
+            let za = mixf(z0, z1, q.to_f32() / steps.to_f32())
+            let zb = mixf(z0, z1, (q + 1u64).to_f32() / steps.to_f32())
+            let pa = v(std.f32.cos(a) * (candle_radius(za) + 0.04), std.f32.sin(a) * (candle_radius(za) + 0.04), za)
+            let pb = v(std.f32.cos(a) * (candle_radius(zb) + 0.04), std.f32.sin(a) * (candle_radius(zb) + 0.04), zb)
+            stellar_tube(mut m, pa, pb, 0.03, 0.03, 6u64)
+        }
+    }
+    // Mast for the running light, antennae and a dish.
+    stellar_tube(mut m, v(0.0, 1.6, 0.55), v(0.0, 2.55, 0.75), 0.05, 0.025, 8u64)
+    stellar_tube(mut m, v(0.3, 1.7, -1.9), v(0.42, 2.7, -2.3), 0.018, 0.008, 6u64)
+    stellar_tube(mut m, v(-0.3, 1.7, -1.9), v(-0.36, 2.3, -2.1), 0.018, 0.008, 6u64)
+    stellar_tube(mut m, v(-0.75, 1.3, 0.9), v(-1.05, 1.75, 0.9), 0.03, 0.03, 6u64)
+    stellar_tube(mut m, v(-1.05, 1.75, 0.9), v(-1.25, 2.05, 0.9), 0.05, 0.42, 20u64)
+    // Engine nozzles and pod struts.
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_tube(mut m, v(sx * 1.95, -0.1, 3.7), v(sx * 1.95, -0.1, 4.15), 0.36, 0.47, 24u64)
+        stellar_tube(mut m, v(sx * 1.95, -0.1, 2.2), v(sx * 1.95, -0.1, 2.32), 0.535, 0.535, 20u64)
+        stellar_tube(mut m, v(sx * 1.95, -0.1, 3.05), v(sx * 1.95, -0.1, 3.15), 0.515, 0.515, 20u64)
+        stellar_tube(mut m, v(sx * 0.9, 0.5, 1.0), v(sx * 1.8, 0.2, 1.5), 0.04, 0.04, 6u64)
+        stellar_box(mut m, v(sx * 1.25, -0.02, 2.0), v(0.5, 0.05, 0.9))
+        // Landing skids.
+        stellar_tube(mut m, v(sx * 0.55, -1.45, -1.4), v(sx * 0.55, -1.8, -1.4), 0.04, 0.04, 6u64)
+        stellar_tube(mut m, v(sx * 0.55, -1.5, 1.2), v(sx * 0.55, -1.8, 1.2), 0.04, 0.04, 6u64)
+        stellar_tube(mut m, v(sx * 0.55, -1.8, -1.9), v(sx * 0.55, -1.8, 1.7), 0.05, 0.05, 6u64)
+    }
+    stellar_tube(mut m, v(0.0, 0.0, 3.7), v(0.0, 0.0, 3.95), 0.44, 0.52, 24u64)
+    // Window frames on the bridge.
+    stellar_box(mut m, v(0.0, 1.47, -2.26), v(1.02, 0.34, 0.03))
+    m
+}
+
+priv fn candle_lamp_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, 3u32), bloodshot.Transform3D.at(v(0.0, 0.0, -4.22)).scaled(0.6, 0.6, 0.6))
+    m
+}
+
+priv fn candle_windows_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Bridge panes.
+    for j in 0u64..5u64 {
+        stellar_box(mut m, v(-0.38 + 0.19 * j.to_f32(), 1.47, -2.275), v(0.15, 0.2, 0.02))
+    }
+    // Portholes down both flanks.
+    for j in 0u64..9u64 {
+        if rnd(seed, j, 21u64) < 0.72 {
+            let z = -2.2 + 0.52 * j.to_f32()
+            candle_stud(mut m, z, 0.22, 0.16, 0.012, 0.11)
+            if rnd(seed, j, 22u64) < 0.8 { candle_stud(mut m, z, PI - 0.22, 0.16, 0.012, 0.11) }
+        }
+    }
+    stellar_box(mut m, v(0.63, 1.44, -0.9), v(0.02, 0.12, 0.22))
+    stellar_box(mut m, v(-0.63, 1.44, -1.5), v(0.02, 0.12, 0.22))
+    m
+}
+
+priv fn candle_running_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2u32), bloodshot.Transform3D.at(v(0.0, 2.6, 0.76)).scaled(0.085, 0.085, 0.085))
+    m
+}
+
+priv fn candle_engine_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_tube(mut m, v(sx * 1.95, -0.1, 3.95), v(sx * 1.95, -0.1, 4.0), 0.34, 0.34, 24u64)
+    }
+    stellar_tube(mut m, v(0.0, 0.0, 3.8), v(0.0, 0.0, 3.84), 0.4, 0.4, 24u64)
+    m
+}
+
+// ── Wren's scout ─────────────────────────────────────────────────────────────
+
+priv fn scout_hull_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Fuselage: a slim wedge widening to the engines.
+    stellar_taper(mut m, v(0.0, 0.0, -1.55), 0.22, 0.2, v(0.0, 0.05, -0.2), 0.62, 0.42)
+    stellar_taper(mut m, v(0.0, 0.05, -0.2), 0.62, 0.42, v(0.0, 0.05, 1.2), 0.8, 0.4)
+    // Swept wings and tail fins.
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_taper(mut m, v(sx * 0.75, 0.0, 0.25), 0.9, 0.07, v(sx * 1.55, -0.12, 1.25), 0.5, 0.04)
+        stellar_taper(mut m, v(sx * 1.55, -0.12, 1.25), 0.5, 0.04, v(sx * 1.75, -0.14, 1.75), 0.1, 0.03)
+        stellar_taper(mut m, v(sx * 0.42, 0.3, 0.75), 0.05, 0.3, v(sx * 0.62, 0.72, 1.45), 0.03, 0.22)
+    }
+    m
+}
+
+priv fn scout_dark_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Canopy, lamp cowl, engine bells, wingtip pods, a few plates.
+    stellar_taper(mut m, v(0.0, 0.24, -0.75), 0.2, 0.1, v(0.0, 0.3, 0.05), 0.36, 0.2)
+    stellar_tube(mut m, v(0.0, 0.0, -1.72), v(0.0, 0.0, -1.5), 0.2, 0.2, 20u64)
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_tube(mut m, v(sx * 0.24, 0.05, 1.15), v(sx * 0.24, 0.05, 1.5), 0.17, 0.21, 16u64)
+        stellar_tube(mut m, v(sx * 1.75, -0.14, 1.0), v(sx * 1.75, -0.14, 1.9), 0.05, 0.05, 8u64)
+        stellar_box(mut m, v(sx * 0.33, 0.0, 0.2), v(0.06, 0.2, 1.2))
+    }
+    for j in 0u64..26u64 {
+        let z = rng(seed, j, 1u64, -1.0, 1.0)
+        let x = rng(seed, j, 2u64, -0.3, 0.3)
+        stellar_box(mut m, v(x, 0.26, z), v(rng(seed, j, 3u64, 0.04, 0.16), 0.03, rng(seed, j, 4u64, 0.05, 0.25)))
+    }
+    m
+}
+
+priv fn scout_lamp_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2u32), bloodshot.Transform3D.at(v(0.0, 0.0, -1.66)).scaled(0.16, 0.16, 0.16))
+    m
+}
+
+priv fn scout_engine_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_tube(mut m, v(sx * 0.24, 0.05, 1.4), v(sx * 0.24, 0.05, 1.43), 0.15, 0.15, 16u64)
+    }
+    m
+}
+
+// ── Heron ────────────────────────────────────────────────────────────────────
+
+priv const HERON_HALF_W: f32 = 1.5
+priv const HERON_WIN_Y: f32 = 0.35
+/// Z of the hero window (the window seat) on the +X flank.
+priv const HERON_HERO_Z: f32 = -2.4
+
+priv fn heron_hull_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Passenger hull: a long slab with a tapered prow and a blunt stern.
+    stellar_box(mut m, v(0.0, 0.0, 0.0), v(2.0 * HERON_HALF_W, 2.2, 18.0))
+    stellar_taper(mut m, v(0.0, 0.0, -13.0), 0.9, 0.8, v(0.0, 0.0, -9.0), 2.0 * HERON_HALF_W, 2.2)
+    stellar_taper(mut m, v(0.0, 0.0, 9.0), 2.0 * HERON_HALF_W, 2.2, v(0.0, 0.0, 11.0), 2.2, 1.6)
+    // Upper deck and cargo saddles.
+    stellar_box(mut m, v(0.0, 1.35, -1.0), v(1.8, 0.5, 11.0))
+    stellar_box(mut m, v(0.0, 1.75, -3.5), v(1.1, 0.35, 3.0))
+    for j in 0u64..6u64 {
+        let z = -6.0 + 2.6 * j.to_f32()
+        let w = 3.4 + 0.5 * rnd(seed, j, 1u64)
+        stellar_box(mut m, v(0.0, -1.35, z), v(w, 0.7 + 0.3 * rnd(seed, j, 2u64), 1.9))
+    }
+    // Engine block.
+    stellar_box(mut m, v(0.0, 0.0, 12.0), v(3.6, 2.6, 2.2))
+    m
+}
+
+priv fn heron_dark_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Ribs, a window rail on each flank, bells, masts and clutter.
+    for j in 0u64..13u64 {
+        let z = -8.6 + 1.45 * j.to_f32()
+        stellar_box(mut m, v(0.0, 0.0, z), v(2.0 * HERON_HALF_W + 0.1, 2.3, 0.1))
+    }
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        stellar_box(mut m, v(sx * (HERON_HALF_W + 0.03), HERON_WIN_Y - 0.26, 0.0), v(0.06, 0.04, 17.6))
+        stellar_box(mut m, v(sx * (HERON_HALF_W + 0.03), HERON_WIN_Y + 0.26, 0.0), v(0.06, 0.04, 17.6))
+        stellar_tube(mut m, v(sx * 0.95, 0.0, 13.0), v(sx * 0.95, 0.0, 13.9), 0.6, 0.8, 20u64)
+        stellar_tube(mut m, v(sx * 1.2, 2.0, -4.5), v(sx * 1.4, 3.6, -4.9), 0.03, 0.012, 6u64)
+    }
+    for j in 0u64..220u64 {
+        let z = rng(seed, j, 1u64, -8.5, 10.5)
+        let side: f32 = if rnd(seed, j, 2u64) < 0.5 { 1.0 } else { -1.0 }
+        let face = rnd(seed, j, 3u64)
+        let w = rng(seed, j, 4u64, 0.1, 0.5)
+        let l = rng(seed, j, 5u64, 0.15, 0.9)
+        if face < 0.4 {
+            // Flanks, above and below the window rail.
+            let y = if rnd(seed, j, 6u64) < 0.5 { rng(seed, j, 7u64, 0.72, 1.0) } else { rng(seed, j, 7u64, -1.0, -0.15) }
+            stellar_box(mut m, v(side * (HERON_HALF_W + 0.03), y, z), v(0.08, w * 0.6, l))
+        } else if face < 0.75 {
+            stellar_box(mut m, v(side * rng(seed, j, 8u64, 0.1, 0.8), 1.62, rng(seed, j, 9u64, -6.3, 4.3)), v(w, 0.1, l))
+        } else {
+            stellar_box(mut m, v(side * rng(seed, j, 8u64, 0.2, 1.6), -1.8, z * 0.75), v(w, 0.12, l))
+        }
+    }
+    // The hero bay: a frame standing proud of the flank around the window seat.
+    let x = HERON_HALF_W
+    stellar_box(mut m, v(x + 0.14, HERON_WIN_Y + 0.33, HERON_HERO_Z), v(0.28, 0.05, 0.62))
+    stellar_box(mut m, v(x + 0.14, HERON_WIN_Y - 0.33, HERON_HERO_Z), v(0.28, 0.05, 0.62))
+    stellar_box(mut m, v(x + 0.14, HERON_WIN_Y, HERON_HERO_Z - 0.3), v(0.28, 0.7, 0.05))
+    stellar_box(mut m, v(x + 0.14, HERON_WIN_Y, HERON_HERO_Z + 0.3), v(0.28, 0.7, 0.05))
+    m
+}
+
+/// Plating, pipes, hatches and small gear on both flanks, so the hull reads as long as it is.
+/// `plates` go with the hull paint, `fittings` with the dark paint.
+priv fn heron_plating(mut plates: bloodshot.Mesh3D, mut fittings: bloodshot.Mesh3D, seed: u64) {
+    let bands: [[f32; 2]; 5] = [[-1.08, -0.74], [-0.70, -0.36], [-0.33, 0.02], [0.66, 0.84], [0.87, 1.08]]
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        let face = sx * HERON_HALF_W
+        for b in 0u64..5u64 {
+            let z: f32 = -8.95
+            for n in 0u64..96u64 {
+                if z >= 8.9 { break }
+                let id = side * 1000u64 + b * 100u64 + n
+                let len = std.num.min<f32>(rng(seed, id, 60u64, 0.14, 0.72), 9.0 - z)
+                let h = rng(seed, id, 61u64, 0.008, 0.045)
+                let y = 0.5 * (bands[b][0] + bands[b][1])
+                let tall = bands[b][1] - bands[b][0]
+                if (z + 0.5 * len - HERON_HERO_Z).abs() > 0.42 + 0.5 * len || y > 0.9 || y < -0.3 {
+                    stellar_box(mut plates, v(face + sx * h * 0.5, y, z + 0.5 * len), v(h, tall - 0.02, len - 0.025))
+                    // Something bolted to about half the plates: a hatch, a vent or a box.
+                    let kind = (rnd(seed, id, 62u64) * 8.0).to_u64()
+                    let at = face + sx * (h + 0.012)
+                    let zc = z + len * rng(seed, id, 63u64, 0.3, 0.7)
+                    if kind == 0u64 {
+                        wl_hoop(mut fittings, v(at, y, zc), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0), tall * 0.30, 10u64, 0.010, 4u64)
+                        stellar_box(mut fittings, v(at, y, zc), v(0.016, 0.016, tall * 0.55))
+                    } else if kind == 1u64 {
+                        for q in 0u64..4u64 { stellar_box(mut fittings, v(at, y - tall * 0.3 + tall * 0.2 * q.to_f32(), zc), v(0.024, 0.022, len * 0.45)) }
+                    } else if kind == 2u64 {
+                        stellar_box(mut fittings, v(at + sx * 0.02, y, zc), v(0.06, tall * 0.45, 0.09))
+                        stellar_box(mut plates, v(at + sx * 0.055, y, zc), v(0.02, tall * 0.2, 0.05))
+                    } else if kind == 3u64 {
+                        for q in 0u64..5u64 { stellar_box(mut fittings, v(at, y - tall * 0.36 + tall * 0.18 * q.to_f32(), z + 0.05), v(0.018, 0.018, 0.018)) }
+                    }
+                }
+                z += len
+            }
+        }
+        // Pipe runs with clamps, and the sills and lintels that frame each cabin window.
+        for y in [-0.50f32, -0.44, -0.145, 0.775] {
+            // In short lengths: one long thin tube makes the ray hierarchy slow.
+            for q in 0u64..16u64 { stellar_tube(mut fittings, v(face + sx * 0.075, y, -8.8 + 1.1 * q.to_f32()), v(face + sx * 0.075, y, -7.7 + 1.1 * q.to_f32()), 0.017, 0.017, 5u64) }
+            for c in 0u64..36u64 { stellar_box(mut fittings, v(face + sx * 0.055, y, -8.6 + 0.49 * c.to_f32()), v(0.075, 0.055, 0.035)) }
+        }
+        for j in 0u64..44u64 {
+            let z = -8.3 + 0.4 * j.to_f32()
+            if !(side == 0u64 && (z - HERON_HERO_Z).abs() < 0.55) {
+                let x = face + sx * 0.04
+                stellar_box(mut fittings, v(x, HERON_WIN_Y + 0.155, z), v(0.07, 0.032, 0.27))
+                stellar_box(mut fittings, v(x, HERON_WIN_Y - 0.155, z), v(0.085, 0.032, 0.27))
+                stellar_box(mut fittings, v(x, HERON_WIN_Y, z - 0.118), v(0.05, 0.28, 0.026))
+                stellar_box(mut fittings, v(x, HERON_WIN_Y, z + 0.118), v(0.05, 0.28, 0.026))
+                stellar_box(mut fittings, v(face + sx * 0.026, HERON_WIN_Y, z), v(0.012, 0.014, 0.2))
+                stellar_box(mut plates, v(face + sx * 0.03, HERON_WIN_Y, z + 0.2), v(0.06, 0.4, 0.085))
+            }
+        }
+    }
+    // Close work round the window seat, where the camera comes near.
+    let x = HERON_HALF_W
+    let hz = HERON_HERO_Z
+    let wy = HERON_WIN_Y
+    // A hood over the bay, a sill under it, rivets round the frame and braces in its corners.
+    stellar_box(mut plates, v(x + 0.18, wy + 0.385, hz), v(0.36, 0.045, 0.76))
+    stellar_box(mut plates, v(x + 0.12, wy - 0.385, hz), v(0.24, 0.06, 0.70))
+    for q in 0u64..11u64 {
+        let f = q.to_f32() / 10.0
+        stellar_box(mut plates, v(x + 0.285, wy + 0.33, hz - 0.29 + 0.58 * f), v(0.014, 0.018, 0.018))
+        stellar_box(mut plates, v(x + 0.285, wy - 0.33, hz - 0.29 + 0.58 * f), v(0.014, 0.018, 0.018))
+        stellar_box(mut plates, v(x + 0.285, wy - 0.33 + 0.66 * f, hz - 0.30), v(0.014, 0.018, 0.018))
+        stellar_box(mut plates, v(x + 0.285, wy - 0.33 + 0.66 * f, hz + 0.30), v(0.014, 0.018, 0.018))
+    }
+    for c in 0u64..4u64 {
+        let cy: f32 = if c < 2u64 { 1.0 } else { -1.0 }
+        let cz: f32 = if c % 2u64 == 0u64 { 1.0 } else { -1.0 }
+        stellar_tube(mut fittings, v(x + 0.25, wy + cy * 0.31, hz + cz * 0.21), v(x + 0.25, wy + cy * 0.235, hz + cz * 0.28), 0.016, 0.016, 5u64)
+    }
+    // Mullions, set clear of the figure.
+    stellar_box(mut fittings, v(x + 0.24, wy, hz - 0.205), v(0.025, 0.64, 0.014))
+    stellar_box(mut fittings, v(x + 0.24, wy + 0.215, hz), v(0.025, 0.014, 0.58))
+    // Conduits, junction boxes, louvres, a ladder and a service hatch.
+    for q in 0u64..3u64 {
+        let z = hz + 0.46 + 0.075 * q.to_f32()
+        stellar_tube(mut fittings, v(x + 0.07, -1.05, z), v(x + 0.07, 1.08, z), 0.016 + 0.006 * q.to_f32(), 0.016 + 0.006 * q.to_f32(), 8u64)
+    }
+    for j in 0u64..8u64 { stellar_box(mut plates, v(x + 0.075, -0.95 + 0.27 * j.to_f32(), hz + 0.535), v(0.11, 0.05, 0.23)) }
+    for q in 0u64..14u64 { stellar_tube(mut fittings, v(x + 0.10, -0.95 + 0.14 * q.to_f32(), hz - 0.66), v(x + 0.10, -0.95 + 0.14 * q.to_f32(), hz - 0.48), 0.011, 0.011, 5u64) }
+    stellar_box(mut fittings, v(x + 0.06, 0.0, hz - 0.66), v(0.11, 2.05, 0.025))
+    stellar_box(mut fittings, v(x + 0.06, 0.0, hz - 0.48), v(0.11, 2.05, 0.025))
+    for n in 0u64..2u64 {
+        let c = v(x + 0.06, -0.72, hz - 0.20 + 0.44 * n.to_f32())
+        stellar_box(mut plates, v(c.x - 0.02, c.y, c.z), v(0.06, 0.36, 0.34))
+        wl_hoop(mut fittings, v(c.x + 0.03, c.y, c.z), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0), 0.12, 20u64, 0.016, 6u64)
+        for q in 0u64..6u64 {
+            let a = TAU * q.to_f32() / 6.0
+            stellar_tube(mut fittings, v(c.x + 0.045, c.y, c.z), v(c.x + 0.045, c.y + 0.12 * std.f32.sin(a), c.z + 0.12 * std.f32.cos(a)), 0.007, 0.007, 4u64)
+        }
+    }
+    for q in 0u64..6u64 { stellar_box(mut fittings, v(x + 0.05, 0.86 + 0.035 * q.to_f32(), hz - 0.02), v(0.09, 0.016, 0.52)) }
+    for n in 0u64..60u64 {
+        let z = hz + sgn(seed, n, 70u64) * 1.7
+        let y = rng(seed, n, 71u64, -1.0, 1.0)
+        if (z - hz).abs() > 0.72 && (y - wy).abs() > 0.22 {
+            let w = rng(seed, n, 72u64, 0.03, 0.14)
+            stellar_box(mut fittings, v(x + 0.05, y, z), v(0.06, w * 0.6, w))
+            stellar_box(mut plates, v(x + 0.09, y, z), v(0.02, w * 0.3, w * 0.5))
+        }
+    }
+    heron_ends(mut plates, mut fittings, seed)
+}
+
+/// A field of small plates and fittings on one upright face at `x`, facing `sx`.
+priv fn heron_field(mut plates: bloodshot.Mesh3D, mut fittings: bloodshot.Mesh3D, seed: u64, x: f32, sx: f32, c: bloodshot.V3, size: bloodshot.V3, n: u64) {
+    for i in 0u64..n {
+        let y = c.y + 0.44 * size.y * sgn(seed, i, 80u64)
+        let z = c.z + 0.42 * size.z * sgn(seed, i, 81u64)
+        let w = rng(seed, i, 82u64, 0.04, 0.20)
+        let l = std.num.min<f32>(rng(seed, i, 83u64, 0.05, 0.45), 0.16 * size.z + 0.05)
+        if rnd(seed, i, 84u64) < 0.55 {
+            stellar_box(mut plates, v(x + sx * 0.012, y, z), v(0.024 + 0.02 * rnd(seed, i, 85u64), w, l))
+        } else {
+            stellar_box(mut fittings, v(x + sx * 0.03, y, z), v(0.05, w * 0.35, l))
+        }
+    }
+}
+
+/// The saddles, engine block, upper deck and prow, broken up like the flanks.
+priv fn heron_ends(mut plates: bloodshot.Mesh3D, mut fittings: bloodshot.Mesh3D, seed: u64) {
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        for j in 0u64..6u64 {
+            let z = -6.0 + 2.6 * j.to_f32()
+            let w = 3.4 + 0.5 * rnd(seed, j, 1u64)
+            let h = 0.7 + 0.3 * rnd(seed, j, 2u64)
+            heron_field(mut plates, mut fittings, seed + 100u64 + j * 2u64 + side, sx * 0.5 * w, sx, v(0.0, -1.35, z), v(w, h, 1.9), 26u64)
+            for q in 0u64..5u64 { stellar_box(mut fittings, v(sx * (0.5 * w + 0.02), -1.35, z - 0.8 + 0.4 * q.to_f32()), v(0.05, h + 0.03, 0.028)) }
+        }
+        heron_field(mut plates, mut fittings, seed + 200u64 + side, sx * 1.8, sx, v(0.0, 0.0, 12.0), v(3.6, 2.6, 2.2), 70u64)
+        for q in 0u64..5u64 { stellar_tube(mut fittings, v(sx * 1.85, -1.0 + 0.5 * q.to_f32(), 10.95), v(sx * 1.85, -1.0 + 0.5 * q.to_f32(), 13.05), 0.035, 0.035, 6u64) }
+        heron_field(mut plates, mut fittings, seed + 210u64 + side, sx * 0.9, sx, v(0.0, 1.35, -1.0), v(1.8, 0.5, 11.0), 80u64)
+        // Prow: ribs round the taper and stringers along it.
+        for yy in [-0.7f32, -0.3, 0.3, 0.7] {
+            stellar_tube(mut fittings, v(sx * (0.47 + 0.0), yy * 0.4, -13.0), v(sx * 1.52, yy * 1.1, -9.0), 0.028, 0.028, 6u64)
+        }
+    }
+    for j in 0u64..6u64 {
+        let f = (j.to_f32() + 0.5) / 6.0
+        let z = -13.0 + 4.0 * f
+        let hx = 0.5 * mixf(0.9, 2.0 * HERON_HALF_W, f) + 0.02
+        let hy = 0.5 * mixf(0.8, 2.2, f) + 0.02
+        stellar_box(mut fittings, v(0.0, hy, z), v(2.0 * hx, 0.035, 0.07))
+        stellar_box(mut fittings, v(0.0, -hy, z), v(2.0 * hx, 0.035, 0.07))
+        stellar_box(mut fittings, v(hx, 0.0, z), v(0.035, 2.0 * hy, 0.07))
+        stellar_box(mut fittings, v(-hx, 0.0, z), v(0.035, 2.0 * hy, 0.07))
+    }
+}
+
+/// Small running and status lights: `pick` 0 warm, 1 pale.
+priv fn heron_running(mut m: bloodshot.Mesh3D, pick: u64) {
+    let x = HERON_HALF_W
+    let hz = HERON_HERO_Z
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+        for j in 0u64..12u64 {
+            if (j + side) % 2u64 == pick {
+                stellar_box(mut m, v(sx * (x + 0.09), if pick == 0u64 { 1.09 } else { -1.09 }, -8.6 + 1.56 * j.to_f32()), v(0.03, 0.025, 0.045))
+            }
+        }
+    }
+    if pick == 0u64 {
+        stellar_box(mut m, v(x + 0.14, HERON_WIN_Y - 0.335, hz + 0.34), v(0.02, 0.022, 0.022))
+        stellar_box(mut m, v(x + 0.14, HERON_WIN_Y - 0.335, hz + 0.385), v(0.02, 0.022, 0.022))
+    } else {
+        stellar_box(mut m, v(x + 0.13, -0.56, hz + 0.02), v(0.02, 0.018, 0.09))
+    }
+}
+
+/// The room behind the window seat: a lamp's pool on a panelled wall and a doorway into a
+/// dimmer passage with one far light, so the pane has depth.
+@derive(Copy)
+priv struct HeronRoomKernel {
+    priv n: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for HeronRoomKernel {
+    fn eval(k: HeronRoomKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let u = (x.to_f32() + 0.5) / k.n.to_f32()
+        let vv = 1.0 - (y.to_f32() + 0.5) / k.n.to_f32()
+        let du = u - 0.11
+        let dv = vv - 0.70
+        let d2 = du * du + 1.2 * dv * dv
+        let lum = 0.10 + 0.55 * std.f32.exp(-d2 / 0.10) + 0.18 * std.f32.exp(-d2 / 0.8)
+        let panel = u * 7.0 - std.f32.floor(u * 7.0)
+        if panel < 0.07 { lum *= 0.62 }
+        if vv < 0.27 { lum *= 0.55 }
+        if (vv - 0.27).abs() < 0.014 { lum *= 1.9 }
+        if vv > 0.90 { lum *= 0.5 }
+        if u > 0.58 && u < 0.90 && vv < 0.84 {
+            // The passage: receding frames, each dimmer, and a lamp at the far end.
+            let e = std.num.max<f32>((u - 0.74).abs() / 0.16, (vv - 0.46).abs() / 0.38)
+            let ring = e * 4.0 - std.f32.floor(e * 4.0)
+            lum = 0.035 + 0.14 * e * e + (if ring > 0.82 { 0.09 * e } else { 0.0 })
+            let lu = u - 0.75
+            let lv = vv - 0.56
+            lum += 0.5 * std.f32.exp(-(lu * lu + lv * lv) / 0.0009)
+            if e > 0.93 { lum = 0.55 }
+        }
+        // Lamp shade: a bright cone of glass.
+        let w = 0.030 + (0.74 - vv) * 0.45
+        if vv > 0.66 && vv < 0.76 && du.abs() < w { lum = 1.0 }
+        let c = v(lum, lum * (0.50 + 0.22 * sat(lum)), lum * (0.22 + 0.34 * sat(lum * lum)))
+        bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+    }
+}
+
+/// Windows along both flanks; `pick` 0 or 1 selects which of the two circuits.
+priv fn heron_windows_mesh(seed: u64, pick: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for j in 0u64..44u64 {
+        let z = -8.3 + 0.4 * j.to_f32()
+        for side in 0u64..2u64 {
+            let sx: f32 = if side == 0u64 { 1.0 } else { -1.0 }
+            let id = j * 2u64 + side
+            let u = rnd(seed, id, 31u64)
+            let hero = side == 0u64 && (z - HERON_HERO_Z).abs() < 0.55
+            let circuit = if u < 0.45 { 0u64 } else if u < 0.74 { 1u64 } else { 2u64 }
+            if !hero && circuit == pick {
+                stellar_box(mut m, v(sx * (HERON_HALF_W + 0.012), HERON_WIN_Y, z), v(0.02, 0.26, 0.2))
+            }
+        }
+    }
+    // A few on the upper deck.
+    for j in 0u64..14u64 {
+        if (rnd(seed, j, 41u64) * 2.0).to_u64() == pick {
+            let sx: f32 = if rnd(seed, j, 42u64) < 0.5 { 1.0 } else { -1.0 }
+            stellar_box(mut m, v(sx * 0.905, 1.38, -5.8 + 0.72 * j.to_f32()), v(0.02, 0.16, 0.3))
+        }
+    }
+    heron_running(mut m, pick)
+    m
+}
+
+/// The room's picture, baked on the calling thread (it is small) as sRGB bytes.
+priv fn heron_room_map(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let n = 192u32
+    let k = HeronRoomKernel { n }
+    let bytes: Vec<u8> = []
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let c = HeronRoomKernel.eval(k, x, y)
+            bytes.push((std.f32.pow(sat(c.r), 1.0 / 2.2) * 255.0).to_u8())
+            bytes.push((std.f32.pow(sat(c.g), 1.0 / 2.2) * 255.0).to_u8())
+            bytes.push((std.f32.pow(sat(c.b), 1.0 / 2.2) * 255.0).to_u8())
+            bytes.push(255u8)
+        }
+    }
+    g.image(n, n, bytes)?
+}
+
+priv fn heron_hero_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let x = HERON_HALF_W + 0.012
+    let z0 = HERON_HERO_Z + 0.28
+    let z1 = HERON_HERO_Z - 0.28
+    let y0 = HERON_WIN_Y - 0.31
+    let y1 = HERON_WIN_Y + 0.31
+    m.push_quad_uv([v(x, y0, z0), v(x, y0, z1), v(x, y1, z1), v(x, y1, z0)],
+        [bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 }, bloodshot.UV3D { u: 0.0, v: 1.0 }], v(1.0, 0.0, 0.0))
+    m
+}
+
+/// What stands against the lit wall: the bench, a shelf with jars and books, the lamp's stem,
+/// and a curtain drawn back.
+priv fn heron_room_things(mut m: bloodshot.Mesh3D) {
+    let x = HERON_HALF_W + 0.05
+    let hz = HERON_HERO_Z
+    let wy = HERON_WIN_Y
+    stellar_box(mut m, v(x + 0.04, wy - 0.33, hz + 0.02), v(0.13, 0.045, 0.34))
+    stellar_box(mut m, v(x, wy - 0.22, hz + 0.165), v(0.04, 0.20, 0.03))
+    stellar_box(mut m, v(x, wy + 0.015, hz + 0.195), v(0.06, 0.012, 0.17))
+    stellar_tube(mut m, v(x, wy + 0.02, hz + 0.218), v(x, wy + 0.105, hz + 0.218), 0.006, 0.006, 6u64)
+    stellar_box(mut m, v(x, wy + 0.052, hz + 0.176), v(0.03, 0.062, 0.016))
+    stellar_box(mut m, v(x, wy + 0.047, hz + 0.157), v(0.03, 0.052, 0.014))
+    stellar_box(mut m, v(x, wy + 0.057, hz + 0.139), v(0.03, 0.072, 0.014))
+    stellar_tube(mut m, v(x, wy + 0.021, hz + 0.115), v(x, wy + 0.063, hz + 0.115), 0.018, 0.018, 10u64)
+    stellar_tube(mut m, v(x, wy + 0.063, hz + 0.115), v(x, wy + 0.082, hz + 0.115), 0.008, 0.008, 8u64)
+    for q in 0u64..4u64 {
+        let z = hz - 0.268 + 0.016 * q.to_f32()
+        stellar_tube(mut m, v(x, wy + 0.31, z), v(x, wy - 0.06, z + 0.004 * q.to_f32()), 0.011, 0.009, 6u64)
+        stellar_tube(mut m, v(x, wy - 0.06, z + 0.004 * q.to_f32()), v(x, wy - 0.31, z - 0.006), 0.009, 0.014, 6u64)
+    }
+}
+
+/// A small figure at the window seat: head, shoulders, one hand raised to the glass.
+priv fn heron_figure_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let x = HERON_HALF_W + 0.12
+    let z = HERON_HERO_Z + 0.06
+    let y = HERON_WIN_Y - 0.31
+    m.push_mesh(bloodshot.Mesh3D.icosphere(1.0, 2u32), bloodshot.Transform3D.at(v(x, y + 0.36, z)).scaled(0.055, 0.065, 0.055))
+    stellar_tube(mut m, v(x, y + 0.29, z), v(x, y + 0.25, z), 0.022, 0.03, 10u64)
+    m.push_beveled_box(v(0.07, 0.26, 0.17), 0.03, 2u64, bloodshot.Transform3D.at(v(x, y + 0.13, z)))
+    // Arm up and forward to the glass (toward -Z along the pane, hand flat on it).
+    stellar_tube(mut m, v(x, y + 0.22, z - 0.08), v(x + 0.05, y + 0.27, z - 0.17), 0.02, 0.017, 8u64)
+    stellar_tube(mut m, v(x + 0.05, y + 0.27, z - 0.17), v(x + 0.12, y + 0.4, z - 0.2), 0.017, 0.014, 8u64)
+    m.push_beveled_box(v(0.012, 0.055, 0.04), 0.005, 1u64, bloodshot.Transform3D.at(v(x + 0.13, y + 0.425, z - 0.2)))
+    m
+}
+
+/// Bake the three small ships from a seed.
+pub fn build_small_ships(mut g: bloodshot.Geometry3D, seed: u64) -> SmallShips fails { bloodshot.Error } {
+    let hull = candle_hull_mesh()
+    hull.push_mesh(candle_pod(1.0), bloodshot.Transform3D {})
+    hull.push_mesh(candle_pod(-1.0), bloodshot.Transform3D {})
+    let hull9 = heron_hull_mesh(seed + 9u64)
+    let dark9 = heron_dark_mesh(seed + 9u64)
+    heron_plating(mut hull9, mut dark9, seed + 9u64)
+    let figure9 = heron_figure_mesh()
+    heron_room_things(mut figure9)
+    SmallShips {
+        candle_hull: g.add(hull)
+        candle_trim: g.add(candle_trim_mesh())
+        candle_dark: g.add(candle_dark_mesh(seed))
+        candle_lamp: g.add(candle_lamp_mesh())
+        candle_windows: g.add(candle_windows_mesh(seed))
+        candle_running: g.add(candle_running_mesh())
+        candle_engine: g.add(candle_engine_mesh())
+        scout_hull: g.add(scout_hull_mesh())
+        scout_dark: g.add(scout_dark_mesh(seed + 5u64))
+        scout_lamp: g.add(scout_lamp_mesh())
+        scout_engine: g.add(scout_engine_mesh())
+        heron_hull: g.add(hull9)
+        heron_dark: g.add(dark9)
+        heron_win_a: g.add(heron_windows_mesh(seed + 9u64, 0u64))
+        heron_win_b: g.add(heron_windows_mesh(seed + 9u64, 1u64))
+        heron_hero: g.add(heron_hero_mesh())
+        heron_figure: g.add(figure9)
+        heron_room: heron_room_map(mut g)?
+        box: g.add(stellar_volume_box())
+        ball: g.add(bloodshot.Mesh3D.icosphere(1.0, 2u32))
+        card: g.add(bloodshot.Mesh3D.panel())
+        halo: stellar_halo_volume(mut g, 3.0)?
+    }
+}
+
+priv fn ship_scale(place: bloodshot.Transform3D) -> f32 { place.x.length() }
+
+/// Per-frame controls for the Candle.
+pub struct CandleParams {
+    /// Position, heading (nose = local -Z) and uniform scale. The hull is ~9 units long.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Soft halo volume around the nose lamp, 0..1. Smooth but costly when the ship is large
+    /// in frame; 0 leaves the glow to the grade's bloom (free).
+    pub halo: f32 = 1.0
+    /// Nose lamp, 0..1 (and above for a flare).
+    pub lamp: f32 = 1.0
+    /// Cabin windows, 0..1.
+    pub windows: f32 = 1.0
+    /// The one warm running light on the mast, 0..1.
+    pub running: f32 = 1.0
+    /// Engine glow, 0..1.
+    pub engine: f32 = 0.6
+    /// Searchlight: a soft cone thrown forward from the nose lamp, in units of irradiance at
+    /// 10 hull-units; 0 = off.
+    pub search: f32 = 0.0
+    /// False draws only hull + lamp + running light (3 instances) for speck-size shots.
+    pub detail: bool = true
+    /// Lamp colour.
+    pub lamp_color: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.80, z: 0.50 }
+    /// Ray-traced crevice shading on the hull, 0..1. Lovely in a close hero still, but it
+    /// roughly doubles the cost of every hull pixel, so it is off by default.
+    pub crevice: f32 = 0.0
+    /// For speck-size shots: world radius of an extra ball of lamp light drawn at the nose so
+    /// the ship never falls below a pixel and shimmers (about 1.5 px worth; 0 = off).
+    pub beacon_radius: f32 = 0.0
+}
+
+/// Draw the Candle: cream hull with ochre bands and dark fittings, the round nose lamp in its
+/// cowl (with a halo and real light on the hull), lit windows, the warm running light and
+/// three engines. Up to 7 instances + 1 halo volume + 1 light at full detail.
+pub fn draw_candle(mut s: bloodshot.Scene3D, t: f32, ships: SmallShips, o: CandleParams) {
+    let k = ship_scale(o.place)
+    let paint = bloodshot.Material3D {
+        albedo: v(0.60, 0.56, 0.47), roughness: 0.48
+        weather: bloodshot.Weathering { ao_strength: 0.7 * o.crevice, ao_radius: 0.35 * k, mottle: 0.35, roughness_breakup: 0.3, scale: 1.6 / k }
+    }
+    s.instance(ships.candle_hull, o.place, paint)
+    let lamp_at = o.place.point(v(0.0, 0.0, -4.22))
+    let fwd = o.place.z.unit().mul(-1.0)
+    if o.lamp > 0.002 {
+        s.instance(ships.candle_lamp, o.place, stellar_ink(o.lamp_color.mul(5.0 * o.lamp)))
+        stellar_halo(mut s, ships.box, ships.halo, lamp_at, 2.4 * k, o.lamp_color.mul(0.17 * o.lamp * o.halo))
+        s.point_light(ships.card, bloodshot.PointLight3D {
+            position: lamp_at.add(fwd.mul(0.75 * k)), intensity: o.lamp_color.mul(2.2 * o.lamp * k * k)
+            softening2: 0.08 * k * k, ignore: 9u8
+        })
+    } else {
+        s.instance(ships.candle_lamp, o.place, bloodshot.Material3D { albedo: v(0.5, 0.48, 0.42), roughness: 0.15 })
+    }
+    if o.search > 0.0 {
+        s.point_light(ships.card, bloodshot.PointLight3D {
+            position: lamp_at.add(fwd.mul(0.75 * k)), intensity: o.lamp_color.mul(o.search * 100.0 * k * k)
+            softening2: 0.08 * k * k, direction: fwd, inner_cos: 0.97, outer_cos: 0.90, ignore: 9u8
+        })
+    }
+    if o.beacon_radius > 0.0 && o.lamp > 0.002 {
+        s.instance(ships.ball, bloodshot.Transform3D.at(lamp_at).scaled(o.beacon_radius, o.beacon_radius, o.beacon_radius), stellar_ink(o.lamp_color.mul(6.0 * o.lamp)))
+    }
+    let breath = 0.85 + 0.15 * std.f32.sin(1.3 * t)
+    let warm = v(1.0, 0.52, 0.18)
+    let run_at = o.place.point(v(0.0, 2.6, 0.76))
+    if o.running > 0.002 {
+        s.instance(ships.candle_running, o.place, stellar_ink(warm.mul(9.0 * o.running * breath)))
+    }
+    if !o.detail { return }
+    s.instance(ships.candle_trim, o.place, bloodshot.Material3D { albedo: v(0.50, 0.17, 0.05), roughness: 0.42
+        weather: bloodshot.Weathering { mottle: 0.3, scale: 2.0 / k } })
+    s.instance(ships.candle_dark, o.place, bloodshot.Material3D { albedo: v(0.20, 0.20, 0.21), roughness: 0.45, metallic: 0.6 })
+    if o.windows > 0.002 {
+        s.instance(ships.candle_windows, o.place, stellar_ink(v(1.0, 0.58, 0.28).mul(1.5 * o.windows)))
+    } else {
+        s.instance(ships.candle_windows, o.place, bloodshot.Material3D { albedo: v(0.02, 0.02, 0.025), roughness: 0.1 })
+    }
+    s.instance(ships.candle_engine, o.place, stellar_ink(v(0.55, 0.75, 1.0).mul(0.02 + 5.0 * o.engine)))
+}
+
+/// Per-frame controls for Wren's scout.
+pub struct ScoutParams {
+    /// Position, heading (nose = local -Z) and uniform scale. ~3.4 units long.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Soft halo volume around the nose lamp, 0..1 (costly when large in frame; 0 = bloom only).
+    pub halo: f32 = 0.0
+    /// Nose lamp, 0..1.
+    pub lamp: f32 = 1.0
+    /// Engine glow, 0..1.
+    pub engine: f32 = 1.0
+    pub lamp_color: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.90, z: 0.72 }
+}
+
+/// Draw Wren's scout: a slim grey wedge with swept wings and a bright lamp at its nose
+/// (4 instances + 1 halo volume + 1 light).
+pub fn draw_scout(mut s: bloodshot.Scene3D, t: f32, ships: SmallShips, o: ScoutParams) {
+    let _ = t
+    let k = ship_scale(o.place)
+    s.instance(ships.scout_hull, o.place, bloodshot.Material3D { albedo: v(0.30, 0.33, 0.37), roughness: 0.4, metallic: 0.5
+        weather: bloodshot.Weathering { mottle: 0.3, scale: 3.0 / k } })
+    s.instance(ships.scout_dark, o.place, bloodshot.Material3D { albedo: v(0.07, 0.07, 0.08), roughness: 0.3, metallic: 0.8 })
+    let lamp_at = o.place.point(v(0.0, 0.0, -1.66))
+    let fwd = o.place.z.unit().mul(-1.0)
+    s.instance(ships.scout_lamp, o.place, stellar_ink(o.lamp_color.mul(0.02 + 12.0 * o.lamp)))
+    if o.lamp > 0.002 {
+        stellar_halo(mut s, ships.box, ships.halo, lamp_at, 1.0 * k, o.lamp_color.mul(0.16 * o.lamp * o.halo))
+        s.point_light(ships.card, bloodshot.PointLight3D {
+            position: lamp_at.add(fwd.mul(0.3 * k)), intensity: o.lamp_color.mul(0.6 * o.lamp * k * k), softening2: 0.02 * k * k, ignore: 9u8
+        })
+    }
+    s.instance(ships.scout_engine, o.place, stellar_ink(v(0.5, 0.72, 1.0).mul(0.02 + 6.0 * o.engine)))
+}
+
+/// Per-frame controls for the Heron.
+pub struct HeronParams {
+    /// Position, heading (nose = local -Z) and uniform scale. ~26 units long.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Window lights, 0..1. Two circuits so the row is uneven; some windows stay dark.
+    pub windows: f32 = 1.0
+    /// The window seat (hero window) and its small figure, 0..1.
+    pub hero: f32 = 1.0
+}
+
+/// Local position of the centre of the Heron's hero window (multiply by `place` for world).
+pub fn heron_window_point() -> bloodshot.V3 { v(HERON_HALF_W + 0.02, HERON_WIN_Y, HERON_HERO_Z) }
+
+/// Draw the Heron: a long dark drifting hull, no engines lit, with a row of warm windows down
+/// each flank and one bay window holding a small silhouette (6 instances).
+pub fn draw_heron(mut s: bloodshot.Scene3D, t: f32, ships: SmallShips, o: HeronParams) {
+    let _ = t
+    let k = ship_scale(o.place)
+    s.instance(ships.heron_hull, o.place, bloodshot.Material3D { albedo: v(0.13, 0.135, 0.15), roughness: 0.5, metallic: 0.4
+        weather: bloodshot.Weathering { mottle: 0.4, roughness_breakup: 0.3, scale: 0.6 / k } })
+    s.instance(ships.heron_dark, o.place, bloodshot.Material3D { albedo: v(0.05, 0.05, 0.055), roughness: 0.45, metallic: 0.7 })
+    s.instance(ships.heron_win_a, o.place, stellar_ink(v(1.0, 0.50, 0.20).mul(0.01 + 0.95 * o.windows)))
+    s.instance(ships.heron_win_b, o.place, stellar_ink(v(1.0, 0.66, 0.42).mul(0.01 + 0.6 * o.windows)))
+    s.instance(ships.heron_hero, o.place, bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 1.0, specular_weight: 0.0, print_mix: 1.0, albedo_map: ships.heron_room
+        print_color: v(2.3, 1.75, 1.35).mul(0.004 + o.hero)
+    })
+    // The window seat spills warm light over its own frame.
+    if o.hero > 0.002 {
+        s.point_light(ships.card, bloodshot.PointLight3D {
+            position: o.place.point(v(HERON_HALF_W + 0.55, HERON_WIN_Y + 0.05, HERON_HERO_Z)), intensity: v(1.0, 0.52, 0.20).mul(1.1 * o.hero * k * k)
+            softening2: 0.08 * k * k
+        })
+    }
+    s.instance(ships.heron_figure, o.place, bloodshot.Material3D { albedo: v(0.01, 0.01, 0.012), roughness: 0.9, specular_weight: 0.0 })
+}

@@ -1,0 +1,375 @@
+/// Opera kit · the ring city of Linden.
+///
+/// A wheel habitat about the +Y axis, radius 20 units, 8 units wide, city on the inner
+/// surface, the star at the centre. The floor carries a baked city-lights map (blocks,
+/// streets, arterials, districts) that never repeats around the ring; 48 baked tower
+/// chunks stand on it with lit windows; rim walls and a ribbed outer hull hold it together;
+/// a thin band of glowing air lies on the floor while the city lives. `frozen` turns it
+/// frost-white and dark.
+namespace bloodshot.opera_kit
+
+pub const RING_CITY_R: f32 = 20.0
+pub const RING_CITY_HALF_W: f32 = 4.0
+priv const RC_NBX: u32 = 2048u32
+priv const RC_NBY: u32 = 128u32
+priv const RC_CHUNKS: u64 = 48u64
+
+/// How built-up the city is at ring angle `th` and axial offset `y`: 0 parkland, 1 downtown.
+priv fn rc_density(seed: u32, th: f32, y: f32) -> f32 {
+    let p = v(std.f32.cos(th) * RING_CITY_R, y, std.f32.sin(th) * RING_CITY_R)
+    let a = wl_fb(seed, p.mul(0.17), 4u32)
+    let b = wl_fb(seed + 1u32, p.mul(0.7), 3u32)
+    let edge = step01(RING_CITY_HALF_W - 0.04, RING_CITY_HALF_W - 0.4, y.abs())
+    step01(-0.22, 0.30, a + 0.35 * b) * edge
+}
+
+@derive(Copy)
+priv struct rc_LightsKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for rc_LightsKernel {
+    fn eval(k: rc_LightsKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let th = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let yy = (0.5 - (y.to_f32() + 0.5) / k.h.to_f32()) * 2.0 * RING_CITY_HALF_W
+        let d = rc_density(k.seed, th, yy)
+        let tpx = k.w / RC_NBX
+        let tpy = k.h / RC_NBY
+        let bx = (x / tpx).to_u64()
+        let by = (y / tpy).to_u64()
+        let tx = x % tpx
+        let ty = y % tpy
+        let s = k.seed.to_u64()
+        let arterial = (bx % 8u64 == 0u64 && tx <= 1u32) || (by % 8u64 == 0u64 && ty <= 1u32)
+        let street = tx == 0u32 || ty == 0u32
+        let c = v(0.0, 0.0, 0.0)
+        if arterial {
+            let run = 0.55 + 0.45 * rnd(s, (x.to_u64() * 8191u64) ^ y.to_u64(), 3u64)
+            c = v(1.0, 0.74, 0.42).mul(0.5 * run * step01(0.04, 0.3, d))
+        } else if street {
+            c = v(1.0, 0.56, 0.22).mul(0.18 * step01(0.12, 0.6, d))
+        } else {
+            let id = y.to_u64() * 65536u64 + x.to_u64()
+            let blk = by * 4096u64 + bx
+            // Some blocks are dark (parks, plants), some blaze.
+            let mood = rnd(s, blk, 11u64)
+            let p = d * d * (0.20 + 0.75 * mood)
+            if rnd(s, id, 0u64) < p {
+                let hue = rnd(s, id, 1u64)
+                let b = 0.30 + 0.70 * rnd(s, id, 2u64)
+                let col = if hue < 0.60 { v(1.0, 0.68, 0.34) } else if hue < 0.86 { v(1.0, 0.90, 0.74) } else if hue < 0.96 { v(0.60, 0.88, 1.0) } else { v(1.0, 0.26, 0.16) }
+                c = col.mul(b)
+            }
+        }
+        bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+    }
+}
+
+@derive(Copy)
+priv struct rc_GroundKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+    priv frost: bool
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for rc_GroundKernel {
+    fn eval(k: rc_GroundKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let th = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let yy = (0.5 - (y.to_f32() + 0.5) / k.h.to_f32()) * 2.0 * RING_CITY_HALF_W
+        let d = rc_density(k.seed, th, yy)
+        let p = v(std.f32.cos(th) * RING_CITY_R, yy, std.f32.sin(th) * RING_CITY_R)
+        let n = wl_fb(k.seed + 5u32, p.mul(2.4), 4u32)
+        let tpx = std.num.max<u32>(k.w / RC_NBX, 1u32)
+        let tpy = std.num.max<u32>(k.h / RC_NBY, 1u32)
+        let street = (x % tpx == 0u32 || y % tpy == 0u32) && tpx > 1u32
+        if k.frost {
+            // Rime: white with blue shadows, wind streaks along the ring, faint street grooves.
+            let streak = wl_fb(k.seed + 6u32, v(p.x * 0.6, p.y * 5.0, p.z * 0.6), 4u32)
+            let f = 0.74 + 0.16 * n + 0.10 * streak - (if street { 0.07 } else { 0.0 }) - 0.10 * d
+            return bloodshot.Rgba2D { r: f * 0.93, g: f * 0.97, b: f * 1.0, a: 1.0 }
+        }
+        let park = v(0.09, 0.19, 0.07)
+        let town = v(0.30, 0.28, 0.26)
+        let water = wl_fb(k.seed + 7u32, p.mul(0.33), 3u32)
+        let base = if water < -0.33 && d < 0.5 { v(0.012, 0.03, 0.05) } else { vmix(park, town, step01(0.1, 0.6, d)) }
+        let c = base.mul(0.8 + 0.4 * n).mul(if street { 0.6 } else { 1.0 })
+        bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+    }
+}
+
+/// Where the frost takes hold first: broad patches with feathery edges, even in value so the
+/// covered share grows steadily as the cutoff falls.
+@derive(Copy)
+priv struct rc_CreepKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for rc_CreepKernel {
+    fn eval(k: rc_CreepKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let th = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let yy = (0.5 - (y.to_f32() + 0.5) / k.h.to_f32()) * 2.0 * RING_CITY_HALF_W
+        let p = v(std.f32.cos(th) * RING_CITY_R, yy, std.f32.sin(th) * RING_CITY_R)
+        let a = sat(0.5 + 1.15 * wl_fb(k.seed, p.mul(0.45), 5u32) + 0.35 * wl_fb(k.seed + 1u32, p.mul(2.8), 3u32))
+        let c = 0.02 + 0.96 * a
+        bloodshot.Rgba2D { r: c, g: c, b: c, a: 1.0 }
+    }
+}
+
+/// The built ring.
+@derive(Copy)
+pub struct RingCity {
+    pub floor: bloodshot.MeshId
+    pub hull: bloodshot.MeshId
+    pub hull_lights: bloodshot.MeshId
+    /// Ring angle of the most built-up stretch: a good place for a low camera.
+    pub downtown: f32
+    pub towers: [bloodshot.MeshId; 48]
+    pub lights: bloodshot.Map3D
+    pub ground: bloodshot.Map3D
+    pub frost: bloodshot.Map3D
+    /// Order in which the floor freezes (linear, 0..1).
+    pub creep: bloodshot.Map3D
+    pub windows: bloodshot.Map3D
+    pub card: bloodshot.MeshId
+}
+
+priv fn rc_ring_point(th: f32, r: f32, y: f32) -> bloodshot.V3 { v(std.f32.cos(th) * r, y, std.f32.sin(th) * r) }
+
+priv fn rc_floor_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let segs = 720u64
+    for i in 0u64..(segs + 1u64) {
+        let u = i.to_f32() / segs.to_f32()
+        let th = u * TAU
+        let n = v(-std.f32.cos(th), 0.0, -std.f32.sin(th))
+        m.vertex(rc_ring_point(th, RING_CITY_R, -RING_CITY_HALF_W), n, u, 0.0)
+        m.vertex(rc_ring_point(th, RING_CITY_R, RING_CITY_HALF_W), n, u, 1.0)
+    }
+    for i in 0u64..segs {
+        let a = i * 2u64
+        m.triangle(a, a + 2u64, a + 3u64)
+        m.triangle(a, a + 3u64, a + 1u64)
+    }
+    m
+}
+
+priv fn rc_hull_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let r = RING_CITY_R
+    let hw = RING_CITY_HALF_W
+    let m = bloodshot.Mesh3D.lathe_profile([
+        bloodshot.profile3d(r + 0.02, -hw), bloodshot.profile3d(r - 0.5, -hw), bloodshot.profile3d(r - 0.5, -hw - 0.14)
+        bloodshot.profile3d(r + 0.36, -hw - 0.14), bloodshot.profile3d(r + 0.36, hw + 0.14), bloodshot.profile3d(r - 0.5, hw + 0.14)
+        bloodshot.profile3d(r - 0.5, hw), bloodshot.profile3d(r + 0.02, hw)
+    ], bloodshot.LatheOptions { segments: 360u32, crease_deg: 30.0 })
+    // Outer ribs, keel blocks and radiator fins so the underside reads as engineering.
+    for i in 0u64..240u64 {
+        let th = TAU * i.to_f32() / 240.0
+        let out = v(std.f32.cos(th), 0.0, std.f32.sin(th))
+        let big = i % 10u64 == 0u64
+        let depth: f32 = if big { 0.5 } else { 0.16 }
+        let wide: f32 = if big { 0.22 } else { 0.07 }
+        wl_box(mut m, rc_ring_point(th, r + 0.36 + depth * 0.5, 0.0), out, v(2.0 * hw + 0.36, depth, wide), 1.0)
+        if i % 3u64 == 1u64 {
+            let y = hw * sgn(seed, i, 1u64) * 0.8
+            let s = 0.12 + 0.3 * rnd(seed, i, 2u64)
+            wl_box(mut m, rc_ring_point(th + 0.011, r + 0.36 + s * 0.4, y), out, v(s * 1.6, s * 0.8, s), 1.0)
+        }
+    }
+    // Wall-top parapet lights housings.
+    for i in 0u64..720u64 {
+        let th = TAU * i.to_f32() / 720.0
+        let inn = v(-std.f32.cos(th), 0.0, -std.f32.sin(th))
+        if i % 2u64 == 0u64 {
+            wl_box(mut m, rc_ring_point(th, r - 0.52, hw + 0.07), inn, v(0.1, 0.04, 0.08), 1.0)
+            wl_box(mut m, rc_ring_point(th, r - 0.52, -hw - 0.07), inn, v(0.1, 0.04, 0.08), 1.0)
+        }
+    }
+    m
+}
+
+/// Window strips on the outer faces of the rim walls and beacons on the keel blocks.
+priv fn rc_hull_lights_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let r = RING_CITY_R
+    let hw = RING_CITY_HALF_W
+    for i in 0u64..900u64 {
+        let th = TAU * rnd(seed + 3u64, i, 0u64)
+        let side: f32 = if rnd(seed + 3u64, i, 1u64) < 0.5 { -1.0 } else { 1.0 }
+        let rad = r - 0.4 + 0.7 * rnd(seed + 3u64, i, 2u64)
+        let len = 0.25 + 0.9 * rnd(seed + 3u64, i, 3u64)
+        let tall = 0.03 + 0.08 * rnd(seed + 3u64, i, 4u64)
+        let out = v(std.f32.cos(th), 0.0, std.f32.sin(th))
+        wl_box(mut m, rc_ring_point(th, rad, side * (hw + 0.145)), out, v(0.012, tall, len), 12.0)
+    }
+    for i in 0u64..240u64 {
+        if i % 10u64 == 0u64 {
+            let th = TAU * i.to_f32() / 240.0
+            let out = v(std.f32.cos(th), 0.0, std.f32.sin(th))
+            wl_box(mut m, rc_ring_point(th, r + 0.87, 0.0), out, v(2.0 * hw, 0.012, 0.035), 12.0)
+        }
+    }
+    m
+}
+
+priv fn rc_tower_chunk(seed: u32, chunk: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let s = seed.to_u64()
+    let per = RC_NBX.to_u64() / RC_CHUNKS
+    let rem = RC_NBX.to_u64() - per * RC_CHUNKS
+    let bx0 = chunk * per + std.num.min<u64>(chunk, rem)
+    let bx1 = bx0 + per + (if chunk < rem { 1u64 } else { 0u64 })
+    let bw = TAU * RING_CITY_R / RC_NBX.to_f32()
+    let bh = 2.0 * RING_CITY_HALF_W / RC_NBY.to_f32()
+    let uvm: f32 = 7.0
+    for bx in bx0..bx1 {
+        for by in 0u64..RC_NBY.to_u64() {
+            let id = by * 4096u64 + bx
+            let th = (bx.to_f32() + 0.5) / RC_NBX.to_f32() * TAU
+            let y = (0.5 - (by.to_f32() + 0.5) / RC_NBY.to_f32()) * 2.0 * RING_CITY_HALF_W
+            let d = rc_density(seed, th, y)
+            if d > 0.40 && rnd(s, id, 20u64) < (d - 0.40) * 0.7 {
+                let inn = v(-std.f32.cos(th), 0.0, -std.f32.sin(th))
+                let hh = rnd(s, id, 21u64)
+                let spire = rnd(s, id, 25u64) < 0.012 * d
+                let h = if spire { 0.45 + 0.5 * hh } else { 0.04 + 0.42 * d * d * d * hh * hh + 0.05 * hh }
+                let fx = bh * (0.8 + 0.9 * rnd(s, id, 22u64))
+                let fz = bw * (0.8 + 0.9 * rnd(s, id, 23u64))
+                let yj = y + bh * 0.1 * sgn(s, id, 24u64)
+                if spire {
+                    wl_box(mut m, rc_ring_point(th, RING_CITY_R - h * 0.25, yj), inn, v(fx * 1.5, h * 0.5, fz * 1.5), uvm)
+                    wl_box(mut m, rc_ring_point(th, RING_CITY_R - h * 0.65, yj), inn, v(fx * 1.0, h * 0.3, fz * 1.0), uvm)
+                    wl_box(mut m, rc_ring_point(th, RING_CITY_R - h * 0.9, yj), inn, v(fx * 0.5, h * 0.2, fz * 0.5), uvm)
+                    wl_box(mut m, rc_ring_point(th, RING_CITY_R - h * 1.08, yj), inn, v(fx * 0.12, h * 0.16, fz * 0.12), uvm)
+                } else {
+                    wl_box(mut m, rc_ring_point(th, RING_CITY_R - h * 0.5, yj), inn, v(fx, h, fz), uvm)
+                    if hh > 0.6 {
+                        wl_box(mut m, rc_ring_point(th, RING_CITY_R - h * 1.12, yj), inn, v(fx * 0.55, h * 0.24, fz * 0.55), uvm)
+                    }
+                }
+            }
+        }
+    }
+    // Never hand the engine an empty mesh.
+    if m.positions.len() == 0u64 {
+        let th = (bx0.to_f32() + 0.5) / RC_NBX.to_f32() * TAU
+        wl_box(mut m, rc_ring_point(th, RING_CITY_R - 0.01, 0.0), v(-std.f32.cos(th), 0.0, -std.f32.sin(th)), v(0.02, 0.02, 0.02), uvm)
+    }
+    m
+}
+
+/// Build the ring city once: about two seconds (three baked maps, 48 tower chunks).
+pub fn build_ring_city(mut g: bloodshot.Geometry3D, seed: u64) -> RingCity needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    build_ring_city_sized(mut g, seed, 1u32)?
+}
+
+/// `build_ring_city` with its three large maps `shrink` times smaller each way (1, 2 or 4): a
+/// quarter or a sixteenth of the bake, for pictures that never go above 720 rows.
+pub fn build_ring_city_sized(mut g: bloodshot.Geometry3D, seed: u64, shrink: u32) -> RingCity needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let q = std.num.max<u32>(1u32, std.num.min<u32>(shrink, 4u32))
+    let s32 = (seed & 0xFFFFu64).to_u32() * 17u32 + 3u32
+    let lights = bloodshot.Color2D.bake_par((16384u32 / q), (1024u32 / q), rc_LightsKernel { seed: s32, w: (16384u32 / q), h: (1024u32 / q) }).upload_srgb(mut g)?
+    let ground = bloodshot.Color2D.bake_par((8192u32 / q), (512u32 / q), rc_GroundKernel { seed: s32, w: (8192u32 / q), h: (512u32 / q), frost: false }).upload_srgb(mut g)?
+    let frost = bloodshot.Color2D.bake_par((4096u32 / q), (256u32 / q), rc_GroundKernel { seed: s32, w: (4096u32 / q), h: (256u32 / q), frost: true }).upload_srgb(mut g)?
+    let creep = bloodshot.Color2D.bake_par(2048u32, 256u32, rc_CreepKernel { seed: s32 + 60u32, w: 2048u32, h: 256u32 }).upload_linear(mut g)?
+    let windows = wl_window_tile(mut g, seed + 40u64, 0.42)?
+    let first = g.add(rc_tower_chunk(s32, 0u64))
+    let towers = [first; 48]
+    for c in 1u64..RC_CHUNKS { towers[c] = g.add(rc_tower_chunk(s32, c)) }
+    let best: f32 = 0.0
+    let best_d: f32 = -1.0
+    for i in 0u64..180u64 {
+        let th = TAU * i.to_f32() / 180.0
+        let d = rc_density(s32, th, -0.6) + rc_density(s32, th, 0.0) + rc_density(s32, th, 0.6) + rc_density(s32, th + 0.12, 0.0) + rc_density(s32, th + 0.25, 0.0)
+        if d > best_d { best_d = d; best = th }
+    }
+    RingCity {
+        floor: g.add(rc_floor_mesh()), hull: g.add(rc_hull_mesh(seed)), hull_lights: g.add(rc_hull_lights_mesh(seed)), downtown: best, towers
+        lights, ground, frost, creep, windows, card: g.add(bloodshot.Mesh3D.panel())
+    }
+}
+
+/// Per-frame state of the ring city.
+pub struct RingCityParams {
+    /// Where the ring sits; uniform scale allowed. The ring's axis is local +Y, the star sits at the origin.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Rotation of the wheel about its axis, radians.
+    pub spin: f32 = 0.0
+    /// 0 = alive (city lights, warm ground), 1 = frozen (frost-white, no lights). Continuous:
+    /// rime creeps over the floor in patches while the lights fade.
+    pub frozen: f32 = 0.0
+    /// City-light gain; 1 is the designed level. Raise it a little as the key dies.
+    pub lights: f32 = 1.0
+    /// Radiant intensity (colour x power) of the star at the ring's centre, as a point light.
+    /// About (2400, 2000, 1400) is gold daylight on the floor; fade to deep red, then zero.
+    /// Leave at zero to light the ring yourself.
+    pub key: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// A second, directional light (irradiance) for skylight or cold starlight: `fill_dir` is its
+    /// direction of travel in world space. The star is always at the zenith of every street, so
+    /// walls only see bounce light; a raking fill gives them shape. Zero = off.
+    pub fill: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub fill_dir: bloodshot.V3 = bloodshot.V3 { x: 0.5, y: -0.6, z: 0.6 }
+    /// Soft-shadow radius of the star, in ring units.
+    pub key_radius: f32 = 1.2
+}
+
+/// Draw the ring city: floor with city lights, 48 tower chunks, hull, hull lights and
+/// (when `key` is non-zero) the star's light at its centre. 51 instances, 52 while freezing.
+pub fn draw_ring_city(mut s: bloodshot.Scene3D, t: f32, e: RingCity, o: RingCityParams) {
+    let _ = t
+    let xf = o.place.compose(wl_yaw(o.spin))
+    let k = wl_scale(o.place)
+    let f = sat(o.frozen)
+    let live = (1.0 - f) * o.lights
+    let warm = v(1.0, 0.86, 0.66)
+    // The floor keeps its own colours while rime creeps over it: a second skin a hair above,
+    // cut out where the frost has reached, until at 1 it is the only floor.
+    let iced = f >= 0.999
+    let ground_mat = bloodshot.Material3D {
+        albedo: vmix(v(1.0, 1.0, 1.0), v(1.9, 2.1, 2.3), f), albedo_map: e.ground, roughness: mixf(0.8, 0.65, f)
+        weather: bloodshot.Weathering { mottle: 0.35 * f, micro_bump: 0.6 * f, roughness_breakup: 0.4 * f, scale: 9.0 / k }
+        emission: warm.mul(1.5 * live), emissive_map: e.lights
+    }
+    let frost_mat = bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), albedo_map: e.frost, roughness: 0.55
+        weather: bloodshot.Weathering { mottle: 0.35, micro_bump: 0.6, roughness_breakup: 0.4, scale: 9.0 / k }
+        emission: warm.mul(0.9 * live), emissive_map: e.lights
+    }
+    if !iced { s.instance(e.floor, xf, ground_mat) }
+    if f > 0.001 {
+        let lift = 1.0 - (if iced { 0.0 } else { 0.0008 })
+        let skin = bloodshot.Transform3D { x: xf.x.mul(lift), y: xf.y, z: xf.z.mul(lift), origin: xf.origin }
+        let cut = if iced { 0.0 } else { std.num.max<f32>(0.002, 1.0 - f * 1.02) }
+        s.instance(e.floor, skin, bloodshot.Material3D { alpha_map: if iced { bloodshot.Map3D {} } else { e.creep }, alpha_cutoff: cut, ..frost_mat })
+    }
+    let tower_mat = bloodshot.Material3D {
+        albedo: vmix(v(0.26, 0.25, 0.24), v(0.80, 0.85, 0.92), f), roughness: mixf(0.5, 0.6, f)
+        emission: warm.mul(2.0 * live), emissive_map: e.windows
+    }
+    for c in 0u64..RC_CHUNKS { s.instance(e.towers[c], xf, tower_mat.clone()) }
+    s.instance(e.hull, xf, bloodshot.Material3D {
+        albedo: vmix(v(0.20, 0.21, 0.23), v(0.62, 0.68, 0.76), f * 0.8), roughness: 0.5, metallic: mixf(0.7, 0.1, f)
+        weather: bloodshot.Weathering { ao_strength: 0.5, ao_radius: 0.3 * k, mottle: 0.3, scale: 2.0 / k }
+    })
+    if live > 0.003 {
+        s.instance(e.hull_lights, xf, bloodshot.Material3D { albedo: v(0.05, 0.05, 0.05), roughness: 0.5, emission: warm.mul(2.2 * live), emissive_map: e.windows })
+    }
+    if o.fill.x + o.fill.y + o.fill.z > 0.0 {
+        wl_far_light(mut s, e.card, o.place.origin, o.fill_dir, o.fill, 400.0 * k)
+    }
+    if o.key.x + o.key.y + o.key.z > 0.0 {
+        s.point_light(e.card, bloodshot.PointLight3D {
+            position: o.place.origin, intensity: o.key.mul(k * k), softening2: 0.01 * k * k, radius: o.key_radius * k
+        })
+    }
+}
+
+/// A point on the ring's inner surface in ring-local coordinates: angle `th` around,
+/// `y` across (-4..4), `height` above the floor toward the axis. For placing cameras and ships.
+pub fn ring_city_point(th: f32, y: f32, height: f32) -> bloodshot.V3 {
+    rc_ring_point(th, RING_CITY_R - height, y)
+}

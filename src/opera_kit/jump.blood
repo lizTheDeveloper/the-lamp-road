@@ -1,0 +1,171 @@
+/// Opera kit · the jump needle: space folds around a ship into one long bright needle, then
+/// closes. Everything ramps; nothing switches on in a frame.
+///
+/// Phase 0..1 over one jump (give it 2.5 s or more): 0–0.35 a soft light gathers at the ship
+/// while two rings of folded space draw in; 0.2–0.6 the needle runs out ahead; 0.55–1 it thins
+/// to a thread and fades. The ship itself should be hidden from about phase 0.55
+/// (`jump_ship_visible`). Run the phase backward (`arriving`) for a ship dropping out of jump.
+namespace bloodshot.opera_kit
+
+@derive(Copy)
+pub struct Jump {
+    priv needle: bloodshot.MeshId
+    priv ring: bloodshot.MeshId
+    priv ball: bloodshot.MeshId
+    priv box: bloodshot.MeshId
+    priv halo: bloodshot.VolId
+}
+
+/// Unit needle: from the origin to -Z = 1, widest (radius 1) a quarter of the way along.
+priv fn jump_needle_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let zs: [f32; 7] = [0.03, 0.0, -0.08, -0.25, -0.55, -0.85, -1.0]
+    let rs: [f32; 7] = [0.0, 0.45, 0.85, 1.0, 0.62, 0.22, 0.0]
+    for i in 0u64..6u64 {
+        m.push_tube(v(0.0, 0.0, zs[i]), v(0.0, 0.0, zs[i + 1u64]), bloodshot.TubeOptions { r0: rs[i], r1: rs[i + 1u64], segments: 12u64, cap: false })
+    }
+    m
+}
+
+/// Unit ring in the XY plane: radius 1, a thin tube.
+priv fn jump_ring_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let n = 64u64
+    for i in 0u64..n {
+        let a0 = TAU * i.to_f32() / n.to_f32()
+        let a1 = TAU * (i + 1u64).to_f32() / n.to_f32()
+        m.push_tube(v(std.f32.cos(a0), std.f32.sin(a0), 0.0), v(std.f32.cos(a1), std.f32.sin(a1), 0.0),
+            bloodshot.TubeOptions { r0: 0.012, r1: 0.012, segments: 5u64, cap: false })
+    }
+    m
+}
+
+/// Bake the jump effect's meshes and its glow volume.
+pub fn build_jump(mut g: bloodshot.Geometry3D) -> Jump fails { bloodshot.Error } {
+    Jump {
+        needle: g.add(jump_needle_mesh())
+        ring: g.add(jump_ring_mesh())
+        ball: g.add(bloodshot.Mesh3D.icosphere(1.0, 2u32))
+        box: g.add(stellar_volume_box())
+        halo: stellar_halo_volume(mut g, 2.5)?
+    }
+}
+
+/// Per-frame controls for one jump.
+pub struct JumpParams {
+    /// The ship's position and heading: the needle runs out along local -Z. Uniform scale
+    /// scales the whole effect.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// 0..1 through the jump. Outside that range nothing is drawn.
+    pub phase: f32 = 0.0
+    /// True runs it backward: a thread appears, swells and collapses into an arriving ship.
+    pub arriving: bool = false
+    /// Needle length at full reach, in local units.
+    pub length: f32 = 60.0
+    /// Needle radius at its widest.
+    pub radius: f32 = 0.5
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 0.72, y: 0.84, z: 1.0 }
+    /// Overall radiance.
+    pub brightness: f32 = 1.0
+    /// Draw the gathering glow volume and fold rings (3 more instances). Turn off for distant needles.
+    pub halo: bool = true
+}
+
+/// Whether the jumping ship should still be drawn at this phase (false once the needle has it).
+pub fn jump_ship_visible(phase: f32, arriving: bool) -> bool {
+    let p = if arriving { 1.0 - phase } else { phase }
+    p < 0.55
+}
+
+priv fn bump(a: f32, b: f32, c: f32, d: f32, x: f32) -> f32 { step01(a, b, x) * (1.0 - step01(c, d, x)) }
+
+/// Draw one jump at `o.phase`: the needle (1 instance) plus, with `halo`, a gathering light at the ship and two fold rings.
+pub fn draw_jump(mut s: bloodshot.Scene3D, t: f32, j: Jump, o: JumpParams) {
+    let _ = t
+    if o.phase <= 0.0 || o.phase >= 1.0 { return }
+    let p = if o.arriving { 1.0 - o.phase } else { o.phase }
+    let k = o.place.x.length()
+    let ax = o.place.x.unit()
+    let ay = o.place.y.unit()
+    let az = o.place.z.unit()
+    let c = o.place.origin
+    // Reach runs out with an ease; width swells, then thins to a thread; light fades last.
+    let reach = bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.5, y1: 0.0, x2: 0.2, y2: 1.0 }, sat((p - 0.18) / 0.45))
+    let width = bump(0.15, 0.45, 0.50, 0.95, p)
+    let light = bump(0.08, 0.50, 0.60, 1.0, p)
+    let len = std.num.max<f32>(o.length * reach, o.radius * 2.0) * k
+    let rad = o.radius * (0.06 + 0.94 * width) * k
+    let e = o.color.mul(o.brightness * (0.2 + 4.0 * light * (0.35 + 0.65 * width)))
+    if light > 0.003 {
+        s.instance(j.needle, bloodshot.Transform3D { x: ax.mul(rad), y: ay.mul(rad), z: az.mul(len), origin: c }, stellar_ink(e))
+    }
+    if !o.halo { return }
+    {
+        // The light gathering at the ship before the needle runs out.
+        let gather = bump(0.0, 0.3, 0.4, 0.7, p)
+        stellar_halo(mut s, j.box, j.halo, c, 6.0 * o.radius * k, o.color.mul(0.22 * gather * o.brightness))
+    }
+    // Two rings of folded space drawing in on the ship, and then running down the needle.
+    for q in 0u64..2u64 {
+        let pp = p - 0.07 * q.to_f32()
+        let draw_in = step01(0.0, 0.42, pp)
+        let rr = (9.0 * (1.0 - draw_in) * (1.0 - draw_in) + 0.5) * o.radius * k
+        let along = len * step01(0.3, 0.75, pp) * 0.9
+        let a = bump(0.02, 0.34, 0.5, 0.85, pp)
+        if a > 0.01 {
+            s.instance(j.ring, bloodshot.Transform3D { x: ax.mul(rr), y: ay.mul(rr), z: az.mul(rr), origin: c.sub(az.mul(along)) },
+                stellar_ink(o.color.mul(0.55 * a * o.brightness)))
+        }
+    }
+}
+
+/// A slow rolling wave of jumps: a fleet arriving or leaving.
+pub struct JumpWaveParams {
+    /// Centre and frame of the formation; needles run along local -Z.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    pub seed: u64 = 1u64
+    /// Number of ships jumping (keep under ~400).
+    pub count: u32 = 200u32
+    /// Half-size of the box the ships are scattered in, local units.
+    pub extent: bloodshot.V3 = bloodshot.V3 { x: 120.0, y: 40.0, z: 60.0 }
+    /// Seconds since the first needle began.
+    pub time: f32 = 0.0
+    /// Seconds for one needle, start to finish (2.5 or more keeps every ramp ≥ 0.8 s).
+    pub duration: f32 = 3.0
+    /// Seconds for the wave to sweep the whole formation (ships start in order of their
+    /// position along local +X, with a little jitter).
+    pub sweep: f32 = 8.0
+    pub arriving: bool = true
+    pub length: f32 = 40.0
+    pub radius: f32 = 0.35
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 0.72, y: 0.84, z: 1.0 }
+    pub brightness: f32 = 1.0
+}
+
+/// Local position of ship `i` in a wave (so the caller can put a hull there).
+pub fn jump_wave_point(o: JumpWaveParams, i: u64) -> bloodshot.V3 {
+    v(o.extent.x * sgn(o.seed, i, 1u64), o.extent.y * sgn(o.seed, i, 2u64), o.extent.z * sgn(o.seed, i, 3u64))
+}
+
+/// Phase (may be outside 0..1) of ship `i`'s jump at `o.time`.
+pub fn jump_wave_phase(o: JumpWaveParams, i: u64) -> f32 {
+    let x01 = 0.5 + 0.5 * sgn(o.seed, i, 1u64)
+    let start = o.sweep * (0.85 * x01 + 0.15 * rnd(o.seed, i, 4u64))
+    (o.time - start) / std.num.max<f32>(o.duration, 0.1)
+}
+
+/// Draw every needle of the wave that is mid-jump (one instance each; the ones in the middle
+/// of their jump number only a few dozen at a time, so the cost stays small).
+pub fn draw_jump_wave(mut s: bloodshot.Scene3D, t: f32, j: Jump, o: JumpWaveParams) {
+    for i in 0u64..o.count.to_u64() {
+        let ph = jump_wave_phase(o, i)
+        if ph > 0.0 && ph < 1.0 {
+            let lp = jump_wave_point(o, i)
+            let xf = bloodshot.Transform3D { x: o.place.x, y: o.place.y, z: o.place.z, origin: o.place.point(lp) }
+            draw_jump(mut s, t, j, JumpParams {
+                place: xf, phase: ph, arriving: o.arriving, length: o.length * (0.7 + 0.6 * rnd(o.seed, i, 5u64))
+                radius: o.radius, color: o.color, brightness: o.brightness, halo: false
+            })
+        }
+    }
+}

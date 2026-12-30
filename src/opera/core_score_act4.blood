@@ -1,0 +1,195 @@
+/// Score, Act IV — The Battle of Asha. A held breath, the battle at full size thinning as the star
+/// dims until only low strings and the rhyme are left, Moth's pulse drawn tight, the cut to silence
+/// on Moth's question, one long held note, and the road motif gathering.
+namespace bloodshot.opera
+
+pub fn cue_act4(c: ScoreCue) -> Vec<f32> {
+    if c.id.starts_with("a4s1") { return a4s1_two_fleets(c) }
+    if c.id.starts_with("a4s2") { return a4s2_battle(c) }
+    if c.id.starts_with("a4s3") { return a4s3_wait(c) }
+    if c.id.starts_with("a4s4") { return a4s4_breaking_lamps(c) }
+    a4s5_one_thousand(c)
+}
+
+/// A held breath. One drum, far apart.
+priv fn a4s1_two_fleets(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 5.0
+    d.note(STRINGS, Note { t: 0.3, dur: c.len - 1.0, midi: 81.0, db: -32.0, att: 3.0, rel: 1.5, bright: 0.0, bloom: 0.1, vib: 0.0, detune: 3.0 })
+    d.note(SUB, Note { t: 0.3, dur: c.len - 1.0, midi: 33.0, db: -26.0, att: 3.0, rel: 1.5 })
+    let t: f64 = 1.5
+    while t < c.len - 4.0 {
+        d.drum(t, 40.0, 1.5, -21.0)
+        t += 6.2
+    }
+    // The channel closes.
+    let closed = c.end_of("ROOK", 0, 0.5)
+    d.air(closed + 0.1, 0.5, 0.3, 1500.0, 5000.0, -34.0)
+    // The first line of light crosses the gap.
+    d.drum(c.len - 1.1, 38.0, 1.8, -14.0)
+    d.finish()
+}
+
+/// The battle theme at full size. As the star dims the music thins, section by section, until only
+/// low strings and the rhyme tune are left.
+priv fn a4s2_battle(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.4
+    let speech = c.first()
+    let eighth: f64 = 0.22
+    let bar = eighth * 8.0
+    let bars = std.num.max<u64>(8, ((speech - 0.4) / bar).to_u64())
+    let roots: [f32; 8] = [38.0, 38.0, 34.0, 36.0, 38.0, 38.0, 43.0, 45.0]
+    let minor: [bool; 8] = [true, true, false, false, true, true, true, false]
+    // When each section leaves, as a share of the battle: brass, drums, the drive.
+    let brass_out = bars * 50 / 100
+    let drums_out = bars * 64 / 100
+    let drive_out = bars * 80 / 100
+    d.note(STRINGS, Note { t: 0.3, dur: c.len, midi: 38.0, db: -21.0, att: 1.0, rel: 4.0, bright: 0.25, vib: 3.0 })
+    d.note(STRINGS, Note { t: 0.3, dur: c.len, midi: 26.0, db: -22.0, att: 1.0, rel: 4.0, bright: 0.2, vib: 0.0 })
+    d.note(SUB, Note { t: 0.3, dur: c.len, midi: 26.0, db: -20.0, att: 1.0, rel: 4.0 })
+    for b in 0..bars {
+        let at = 0.4 + b.to_f64() * bar
+        if b < drive_out {
+            let fade: f32 = if b + 3 >= drive_out { -3.0 * (b + 3 - drive_out + 1).to_f32() } else { 0.0 }
+            drive_bar(mut d, at, eighth, roots[b % 8], minor[b % 8], -19.0 + fade)
+        }
+        if b < drums_out {
+            let fade: f32 = if b + 3 >= drums_out { -3.5 * (b + 3 - drums_out + 1).to_f32() } else { 0.0 }
+            for s in 0u64..16u64 {
+                let x = at + s.to_f64() * eighth * 0.5
+                if s == 0 || s == 6 || s == 10 { d.drum(x, 40.0, 0.5, -13.0 + fade) }
+                if s == 3 || s == 8 || s == 12 { d.drum(x, 74.0, 0.25, -18.0 + fade) }
+                if (b % 4) == 3 && s >= 12 { d.drum(x, 58.0, 0.2, -17.0 + fade) }
+            }
+        }
+        // A choir stab where the harmony turns.
+        if b < brass_out && (b % 4) == 0 {
+            d.chord(CHOIR, roots[b % 8] + 12.0, minor[b % 8], Note { t: at, dur: bar * 1.5, db: -19.0, att: 0.06, rel: 1.2, bright: 0.6 })
+        }
+    }
+    // The battle theme: the main theme bent into the minor, in the brass, two notes a bar.
+    let k: u64 = 0
+    let b: u64 = 2
+    while b < brass_out {
+        let at = 0.4 + b.to_f64() * bar
+        for half in 0u64..2u64 {
+            let midi = theme_midi(k, 62.0, true)
+            let x = at + half.to_f64() * bar * 0.5
+            d.note(HORN, Note { t: x, dur: bar * 0.47, midi, db: -15.0, att: 0.07, rel: 0.35, bright: 0.6, bloom: 0.3, vib: 2.0, pan: -0.25 })
+            d.note(HORN, Note { t: x, dur: bar * 0.47, midi: midi - 12.0, db: -17.0, att: 0.07, rel: 0.35, bright: 0.5, vib: 2.0, pan: 0.25 })
+            d.note(STRINGS, Note { t: x, dur: bar * 0.47, midi: midi + 12.0, db: -19.0, att: 0.05, rel: 0.3, bright: 0.6, vib: 6.0 })
+            k += 1
+        }
+        if (b % 4) == 2 { d.brass(at, bar * 0.6, bar * 1.9, roots[b % 8], -22.0, 7.0) }
+        b += 1
+    }
+    // What is left: the low strings, and the rhyme, slow, in the minor.
+    let box_at = 0.4 + drive_out.to_f64() * bar - bar
+    d.rhyme_loop(box_at, c.len - 2.0, 6.0, MusicBox { eighth: 0.4, db: -22.0, mode: 1u8, tone: 0.4 })
+    d.finish()
+}
+
+/// Moth's heartbeat pulse, tight.
+priv fn a4s3_wait(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.2
+    let hard = c.at("WREN", 2, 0.7)
+    let with_me = c.end_of("WREN", 3, 0.97)
+    let t: f64 = 0.6
+    let period: f64 = 0.72
+    while t < with_me - 0.2 {
+        d.pulse(t, -21.0)
+        // "It's the hard part.": the pulse begins to slow.
+        if t > hard { period += 0.07 }
+        t += period
+    }
+    d.note(STRINGS, Note { t: 0.3, dur: with_me, midi: 38.0, db: -25.0, att: 1.5, rel: 2.0, trem: 0.7, bright: 0.3, vib: 0.0 })
+    d.note(STRINGS, Note { t: 0.3, dur: with_me, midi: 45.0, db: -27.0, att: 1.5, rel: 2.0, trem: 0.7, bright: 0.3, vib: 0.0 })
+    let hungry = c.at("MOTH", 0, 0.3)
+    d.note(STRINGS, Note { t: hungry, dur: hard - hungry, midi: 51.0, db: -27.0, att: 1.0, rel: 2.0, trem: 0.7, bright: 0.4, vib: 0.0 })
+    // The petals stop: a major third, very soft.
+    d.note(HUM, Note { t: with_me - 0.5, dur: c.len - with_me + 1.5, midi: 50.0, db: -27.0, att: 1.5, rel: 3.0 })
+    d.note(HUM, Note { t: with_me - 0.2, dur: c.len - with_me + 1.2, midi: 54.0, db: -29.0, att: 1.5, rel: 3.0 })
+    d.finish()
+}
+
+/// Cuts to silence on Moth's question. After Oru, one long held note.
+priv fn a4s4_breaking_lamps(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.4
+    let question = c.at("MOTH", 0, 0.3)
+    let held = c.at("NARRATOR", 1, 0.2)
+    d.note(STRINGS, Note { t: 0.3, dur: question, midi: 38.0, db: -24.0, att: 2.0, rel: 0.5, trem: 0.6, bright: 0.3, vib: 0.0 })
+    d.note(STRINGS, Note { t: 0.3, dur: question, midi: 45.0, db: -26.0, att: 2.0, rel: 0.5, trem: 0.6, bright: 0.3, vib: 0.0 })
+    d.note(SUB, Note { t: 0.3, dur: question, midi: 26.0, db: -22.0, att: 2.0, rel: 0.5 })
+    let t: f64 = 0.8
+    while t < question {
+        d.pulse(t, -24.0)
+        t += 0.86
+    }
+    // The battle still going on, far off.
+    t = 2.6
+    while t < question - 1.0 {
+        d.drum(t, 40.0, 0.9, -24.0)
+        t += 3.7
+    }
+    // "...and held it out to the dark.": a line climbing toward the question.
+    let rise = std.num.max<f64>(0.5, (question - held) / 4.0)
+    for k in 0u64..4u64 {
+        d.note(HORN, Note { t: held + k.to_f64() * rise, dur: rise * 1.1, midi: theme_midi(k, 50.0, true), db: -23.0 + 1.5 * k.to_f32(), att: 0.3, rel: 0.4, bright: 0.3, bloom: 0.4 })
+    }
+    let stem = d.finish()
+    stem_cut(mut stem, question - 0.04, 0.006)
+    // "I would like to hear one of you answer it."
+    let after = c.end_of("ORU", 1, 0.9)
+    let e = Desk.new(c.len, c.seed + 1)
+    e.hall_s = 5.0
+    e.note(STRINGS, Note { t: after + 0.4, dur: c.len - after + 2.0, midi: 69.0, db: -24.0, att: 2.0, rel: 4.5, arc: 0.3, bright: 0.1, vib: 4.0, detune: 5.0 })
+    e.note(HUM, Note { t: after + 1.4, dur: c.len - after + 1.0, midi: 57.0, db: -30.0, att: 2.5, rel: 4.5 })
+    stem_add(mut stem, e.finish())
+    move stem
+}
+
+/// The road motif, gathering, hopeful for the first time.
+priv fn a4s5_one_thousand(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 4.4
+    let call = c.end_of("IDRIS", 1, 0.5)
+    let count = c.at("CRADLE", 1, 0.68)
+    let rook = c.at("ROOK", 0, 0.82)
+    d.note(HUM, Note { t: 0.4, dur: count, midi: 38.0, db: -29.0, att: 3.0, rel: 2.0 })
+    d.note(HUM, Note { t: 0.4, dur: count, midi: 45.0, db: -30.0, att: 3.0, rel: 2.0 })
+    // The plan: a lamp now and then, the theme's notes in the major at last.
+    let t: f64 = 1.2
+    let k: u64 = 0
+    while t < call {
+        d.lamp(t, theme_midi(k, 62.0, false), -24.0, 2.6)
+        t += 3.1
+        k += 1
+    }
+    // "I need a thousand lamps." They come: closer and closer together, each one held, piling up.
+    let gap: f64 = 1.5
+    t = call + 0.3
+    let n: u64 = 0
+    while t < count - 0.4 {
+        let u = std.num.min<f64>(1.0, (t - call) / std.num.max<f64>(1.0, count - call))
+        let midi = theme_midi(k, 62.0, false)
+        d.lamp(t, midi, -23.0 + (4.0 * u).to_f32(), count - t)
+        d.note(CHOIR, Note { t, dur: count - t, midi: midi - 12.0, db: -29.0 + (3.0 * u).to_f32(), att: 1.0, rel: 1.2, bright: 0.2, pan: if (n & 1) == 0 { -0.4 } else { 0.4 } })
+        gap = std.num.max<f64>(0.55, gap * 0.9)
+        t += gap
+        k += 1
+        n += 1
+    }
+    d.chord(STRINGS, 50.0, false, Note { t: call + 0.3, dur: count - call, db: -27.0, att: (count - call).to_f32(), rel: 1.2, bright: 0.2 })
+    d.note(SUB, Note { t: call + 0.3, dur: count - call, midi: 26.0, db: -22.0, att: 3.0, rel: 1.2 })
+    // "Nine hundred and ninety-nine.": one short. What is left hangs on the dominant, unanswered.
+    for v in 0u64..4u64 {
+        let sus: [f32; 4] = [45.0, 52.0, 57.0, 62.0]
+        d.note(STRINGS, Note { t: count + 0.2, dur: c.len - count + 1.5, midi: sus[v], db: -26.0, att: 1.5, rel: 4.0, bright: 0.1, pan: if (v & 1) == 0 { -0.3 } else { 0.3 } })
+    }
+    // Under Rook: his tread, nothing else of him.
+    d.march(rook, c.len - 1.0, March { beat: 0.92, db: -25.0, tune: false, drums: false })
+    d.finish()
+}

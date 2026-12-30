@@ -1,0 +1,171 @@
+/// Opera kit. A gallery of the space-opera visual kit: each element in turn, six seconds each.
+/// Elements are `build_*` (once, from a seed) and `draw_*(scene, t, ...)` (per frame) in the
+/// sibling files; the `gallery_*.blood` files stage them; this file only runs the reel.
+///
+/// Reel order: skies (5), then dark, stellar, battle, worlds, rooms.
+/// Shot n starts at n x 6 s, which is frame n x 360 at 60 fps.
+namespace bloodshot.opera_kit
+
+priv const SHOT_S: f32 = 6.0
+priv const SKY_SHOTS: u64 = 5u64
+priv const SKY_NAMES: [str; 5] = ["Backdrop · Ember", "Backdrop · Abyss", "Backdrop · Verdant", "Backdrop · Void", "Backdrop · Rose"]
+
+priv const PAPER: ui.Color = ui.Color.srgb(236u8, 232u8, 222u8, 1.0)
+
+@derive(Copy)
+pub struct Kit {
+    priv ball: bloodshot.MeshId
+    priv skies: [Backdrop; 5]
+    priv dark: DarkSet
+    priv stellar: StellarSet
+    priv battle: BattleSet
+    priv worlds: WorldsSet
+    priv rooms: RoomsSet
+}
+
+priv fn shots() -> u64 { SKY_SHOTS + DARK_SHOTS + STELLAR_SHOTS + BATTLE_SHOTS + WORLDS_SHOTS + ROOMS_SHOTS }
+
+/// (part, index within part) for a global shot number. Part 0 is the skies.
+priv fn part_of(i: u64) -> [u64; 2] {
+    if i < SKY_SHOTS { return [0u64, i] }
+    let base = SKY_SHOTS
+    if i < base + DARK_SHOTS { return [1u64, i - base] }
+    base += DARK_SHOTS
+    if i < base + STELLAR_SHOTS { return [2u64, i - base] }
+    base += STELLAR_SHOTS
+    if i < base + BATTLE_SHOTS { return [3u64, i - base] }
+    base += BATTLE_SHOTS
+    if i < base + WORLDS_SHOTS { return [4u64, i - base] }
+    base += WORLDS_SHOTS
+    if i < base + ROOMS_SHOTS { return [5u64, i - base] }
+    base += ROOMS_SHOTS
+    [0u64, 0u64]
+}
+
+priv fn name_of(i: u64) -> str {
+    let p = part_of(i)
+    if p[0] == 1u64 { return DARK_NAMES[p[1]] }
+    if p[0] == 2u64 { return STELLAR_NAMES[p[1]] }
+    if p[0] == 3u64 { return BATTLE_NAMES[p[1]] }
+    if p[0] == 4u64 { return WORLDS_NAMES[p[1]] }
+    if p[0] == 5u64 { return ROOMS_NAMES[p[1]] }
+    SKY_NAMES[p[1]]
+}
+
+priv fn sky_camera(u: f32) -> bloodshot.Camera3D {
+    let yaw = 1.25 + 0.5 * u
+    let el = 0.12 - 0.1 * u
+    let dir = v(std.f32.sin(yaw) * std.f32.cos(el), std.f32.sin(el), std.f32.cos(yaw) * std.f32.cos(el))
+    bloodshot.Camera3D.photograph(v(0.0, 0.0, 0.0), dir.mul(10.0), 10.0, 0.024, 0.028, 16.0)
+}
+
+/// Draws the shot at film time `ts` and returns the star-spike amount for the grade.
+priv fn expose(k: Kit, mut s: bloodshot.Scene3D, ts: f32, shutter: f32) -> f32 {
+    let i = std.num.min<u64>((ts / SHOT_S).to_u64(), shots() - 1u64)
+    let lt = ts - SHOT_S * i.to_f32()
+    let p = part_of(i)
+    if p[0] == 1u64 {
+        draw_dark_shot(k.dark, mut s, p[1], lt, shutter, k.skies[if p[1] >= 7u64 { 3u64 } else { 0u64 }])
+        return dark_shot_spikes(p[1])
+    }
+    if p[0] == 2u64 {
+        draw_stellar_shot(k.stellar, mut s, p[1], lt, shutter, k.skies[3u64])
+        return stellar_shot_spikes(p[1])
+    }
+    if p[0] == 3u64 {
+        draw_battle_shot(k.battle, mut s, p[1], lt, shutter, k.skies[0u64])
+        return battle_shot_spikes(p[1])
+    }
+    if p[0] == 4u64 {
+        draw_worlds_shot(k.worlds, mut s, p[1], lt, shutter, k.skies[3u64])
+        return worlds_shot_spikes(p[1])
+    }
+    if p[0] == 5u64 {
+        draw_rooms_shot(k.rooms, mut s, p[1], lt, shutter, k.skies[0u64])
+        return rooms_shot_spikes(p[1])
+    }
+    let u = lt / SHOT_S
+    s.begin_shutter(sky_camera(u), sky_camera((lt + shutter) / SHOT_S), kit_trace(backdrop_env(k.skies[p[1]], BackdropParams {})))
+    s.instance(k.ball, bloodshot.Transform3D.at(sky_camera(u).target.mul(-100.0)), glow(v(0.0, 0.0, 0.0)))
+    0.0
+}
+
+priv fn hud(mut vw: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, ts: f32) {
+    let i = std.num.min<u64>((ts / SHOT_S).to_u64(), shots() - 1u64)
+    let lt = ts - SHOT_S * i.to_f32()
+    let a = ui.clamp01(lt / 0.5) * ui.clamp01((SHOT_S - lt) / 0.5)
+    if a > 0.01 {
+        let q = stage.canvas.w / 960.0
+        stage.layer_begin(vw, bloodshot.gpu.LayerTransform { opacity: a * 0.9 })
+        stage.type_line(mut vw, "name", name_of(i), 40.0 * q, 500.0 * q, bloodshot.TypeStyle.new(15.0 * q, ui.FACE_MEDIUM, PAPER).tracking(0.02))
+        stage.layer_end(vw)
+    }
+}
+
+impl bloodshot.Painter for Kit {
+    fn draw(k: Kit, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut vw: ui.View<bloodshot.PreviewMsg>) {
+        vw.stack("opera_kit", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut vw =>
+            let ts = bloodshot.secs(sample.t_ns)
+            let spikes = expose(k, mut stage.scene3d, ts, stage.shutter_s)
+            stage.set_cinema_grade(kit_grade(spikes))
+            hud(mut vw, mut stage, ts)
+        }
+    }
+}
+
+priv fn ns(s: f32) -> u64 { (s.to_f64() * 1.0e9).to_u64() }
+
+pub fn kit_scene() -> bloodshot.Scene<Kit> needs { std.sys.Fs, std.tasks.Tasks, bloodshot.TextHost } fails { bloodshot.Error } {
+    let dur = ns(SHOT_S * shots().to_f32())
+    let g = bloodshot.Geometry3D {}
+    // Ember is baked at 8192 for pin-sharp stars; the rest at 4096 to keep start-up short.
+    let skies = [
+        build_backdrop(mut g, BackdropSpec { seed: 1u64, palette: 0u32 })?
+        build_backdrop(mut g, BackdropSpec { seed: 2u64, palette: 1u32, width: 4096u32 })?
+        build_backdrop(mut g, BackdropSpec { seed: 3u64, palette: 2u32, width: 4096u32 })?
+        build_backdrop(mut g, BackdropSpec { seed: 4u64, palette: 3u32, width: 4096u32 })?
+        build_backdrop(mut g, BackdropSpec { seed: 5u64, palette: 4u32, width: 4096u32 })?
+    ]
+    let k = Kit {
+        ball: g.add(uv_sphere(48u64, 24u64, false))
+        skies
+        dark: build_dark_set(mut g)?
+        stellar: build_stellar_set(mut g)?
+        battle: build_battle_set(mut g)?
+        worlds: build_worlds_set(mut g)?
+        rooms: build_rooms_set(mut g)?
+    }
+    let seq = bloodshot.Seq.new()
+    for i in 0u64..shots() {
+        seq.seek(ns(SHOT_S * i.to_f32()))
+        let _ = seq.beat(name_of(i))
+    }
+    seq.seek(dur)
+    bloodshot.Scene<Kit> {
+        title: "Opera kit", duration_ns: dur, rig: k, geometry: move g
+        spec: bloodshot.CanvasSpec { deep: true, ..bloodshot.CanvasSpec.hd1080p60() }
+        tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => bloodshot.run_scene_cli(kit_scene()?, opts)
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Opera kit: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        run(std.os.args())
+    }
+}

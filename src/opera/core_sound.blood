@@ -1,0 +1,251 @@
+/// The soundtrack, made a scene at a time. `mix_scene` is the only way sound is made: the spoken
+/// lines of one scene over that scene's music stem (`score_stem`), ducked under the speech, with
+/// the ring-out of the scene before and the recorder's own floor (`room_tone`, `bed_at`), at the
+/// film's level. The
+/// whole film is those segments end to end (`soundtrack`), so the live player, which asks for them
+/// one by one while it runs (`sound_worker`), and the offline mix produce the same samples.
+///
+/// Nothing here looks across a scene boundary except the tail a stem carries into the next scene,
+/// and nothing carries state from one segment to the next: the music is ducked from the laid-out
+/// line times (not from the speech audio), the level is a fixed gain, and the ceiling is a
+/// memoryless soft clip. That is what lets any scene be made on its own, in any order.
+namespace bloodshot.opera
+
+pub fn ns(s: f64) -> u64 { (s * 1.0e9).to_u64() }
+
+/// Active-speech level every line is set to, in dBFS RMS.
+priv const VOICE_DBFS: f32 = -19.0
+/// Stem gain into the mix, and how far the music sits back under a line.
+priv const MUSIC_GAIN: f32 = 1.0
+priv const DUCK_GAIN: f32 = 0.355
+priv const DUCK_LEAD_S: f64 = 0.12
+priv const DUCK_HOLD_S: f64 = 0.15
+priv const DUCK_ATTACK_S: f64 = 0.06
+priv const DUCK_RELEASE_S: f64 = 0.32
+/// Gain on the sum; set so the film measures about -17 LUFS.
+priv const MASTER_GAIN: f32 = 1.05
+/// The soft clip starts bending at `CLIP_KNEE` and never passes `CLIP_CEIL` (-2.3 dBFS; the bed rides on top).
+priv const CLIP_KNEE: f32 = 0.55
+priv const CLIP_CEIL: f32 = 0.77
+/// The recorder's noise floor, RMS, and its loop length in frames.
+priv const TONE_DBFS: f64 = -62.0
+priv const TONE_FRAMES: u64 = 262144
+/// The studio bed under everything, so no passage is dead air: a hum below the lowest note the
+/// score plays (27.5 Hz, felt more than heard) and a trace of the film's D above it. Besides
+/// being the recorder's own sound, it keeps quiet passages above the level at which audio QA
+/// starts reading every soft note as a jump in the noise floor (`hf_floor`), which is how
+/// `everything.blood` does it. Amplitudes are linear peak; the low one is -28.4 dBFS RMS.
+priv const BED_LOW_HZ: f64 = 27.5
+priv const BED_LOW_AMP: f64 = 0.0538
+priv const BED_D_HZ: f64 = 73.42
+priv const BED_D_AMP: f64 = 0.0065
+
+/// The bed at film frame `frame`: the same in both channels and wherever a segment starts.
+priv fn bed_at(frame: u64) -> f32 {
+    let t = frame.to_f64() / audio.SR_F64
+    (BED_LOW_AMP * std.f64.sin(6.283185307179586 * BED_LOW_HZ * t) + BED_D_AMP * std.f64.sin(6.283185307179586 * BED_D_HZ * t)).to_f32()
+}
+
+/// The frame each scene starts at, then the frame the film ends at.
+pub fn scene_bounds(tl: Timeline) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for sc in tl.scenes { out.push((sc.start_s * audio.SR_F64 + 0.5).to_u64()) }
+    out.push((tl.total_s * audio.SR_F64 + 0.5).to_u64())
+    out
+}
+
+/// The recorder's noise floor: a few seconds of soft band-limited hiss that repeats without a
+/// seam. It is read by film frame, so every segment gets the same floor wherever it starts.
+pub fn room_tone() -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(TONE_FRAMES * 2, 0.0)
+    let sr = audio.SR_F64
+    let a_hi = 1.0 - std.f64.exp(-6.283185307179586 * 3800.0 / sr)
+    let a_lo = 1.0 - std.f64.exp(-6.283185307179586 * 180.0 / sr)
+    let lp: [f64; 2] = [0.0, 0.0]
+    let hp: [f64; 2] = [0.0, 0.0]
+    let energy: f64 = 0.0
+    // Twice round: the first pass only warms the filters, so the loop closes on itself.
+    for pass in 0u64..2u64 {
+        let state: u64 = 0x2545_F491_4F6C_DD1Du64
+        for f in 0..TONE_FRAMES {
+            for ch in 0u64..2u64 {
+                state = state ^ (state << 13)
+                state = state ^ (state >> 7)
+                state = state ^ (state << 17)
+                let w = (state >> 40).to_f64() / 8388608.0 - 1.0
+                lp[ch] += a_hi * (w - lp[ch])
+                hp[ch] += a_lo * (lp[ch] - hp[ch])
+                if pass == 1 {
+                    let v = lp[ch] - hp[ch]
+                    out[f * 2 + ch] = v.to_f32()
+                    energy += v * v
+                }
+            }
+        }
+    }
+    let rms = std.f64.sqrt(energy / (TONE_FRAMES * 2).to_f64())
+    let g = (std.f64.pow(10.0, TONE_DBFS / 20.0) / std.num.max<f64>(rms, 1.0e-9)).to_f32()
+    for i in 0..out.len() { out[i] *= g }
+    out
+}
+
+/// Scene `i`'s music stem, ducked under the scene's lines and at mix level: the scene's length
+/// plus the tail that rings into the next scene.
+pub fn music_stem(tl: Timeline, i: u64) -> Vec<f32> {
+    let stem = score_stem(tl, i)
+    let sc = tl.scenes[i]
+    let frames = stem.len() / 2
+    let sr = audio.SR_F64
+    // Where the music sits back: a little before each line to a little after it.
+    let down: Vec<bool> = Vec.filled(frames, false)
+    for k in sc.line_first..sc.line_end {
+        let l = tl.lines[k]
+        let a = std.num.max<f64>(0.0, l.start_s - sc.start_s - DUCK_LEAD_S)
+        let b = l.end_s() - sc.start_s + DUCK_HOLD_S
+        let fa = std.num.min<u64>(frames, (a * sr).to_u64())
+        let fb = std.num.min<u64>(frames, (b * sr).to_u64())
+        for f in fa..fb { down[f] = true }
+    }
+    let att = (1.0 - std.f64.exp(-1.0 / (DUCK_ATTACK_S * sr))).to_f32()
+    let rel = (1.0 - std.f64.exp(-1.0 / (DUCK_RELEASE_S * sr))).to_f32()
+    let g: f32 = 1.0
+    for f in 0..frames {
+        if down[f] { g += (DUCK_GAIN - g) * att } else { g += (1.0 - g) * rel }
+        stem[f * 2] *= g * MUSIC_GAIN
+        stem[f * 2 + 1] *= g * MUSIC_GAIN
+    }
+    stem
+}
+
+/// The ring-out scene `i`'s music leaves in the scene after it.
+pub fn music_tail(tl: Timeline, i: u64) -> Vec<f32> {
+    let bounds = scene_bounds(tl)
+    let stem = music_stem(tl, i)
+    let from = (bounds[i + 1] - bounds[i]) * 2
+    let tail: Vec<f32> = []
+    for k in from..stem.len() { tail.push(stem[k]) }
+    tail
+}
+
+/// Every line of scene `i` as audio at speaking level, in script order. The lines are made side by
+/// side: speech is the slowest thing in a segment, and no line depends on another.
+priv fn speak_scene(tl: Timeline, i: u64) -> Vec<audio.Buffer> needs { std.tasks.Tasks } {
+    let sc = tl.scenes[i]
+    let which: Vec<u64> = []
+    for k in sc.line_first..sc.line_end { which.push(k) }
+    let synth = bloodshot.SpeechSynth.new()
+    std.tasks.par_map(which.view_of(), |k| {
+        let l = tl.lines[k]
+        let speech = speak(synth, l.text, l.speaker, l.note, sc.id)
+        let buf = speech.buffer
+        bloodshot.level_active_rms(mut buf, VOICE_DBFS)
+        buf
+    })
+}
+
+priv fn soft_clip(x: f32) -> f32 {
+    let a = x.abs()
+    if a <= CLIP_KNEE { return x }
+    let span = CLIP_CEIL - CLIP_KNEE
+    let y = CLIP_KNEE + span * std.f32.tanh((a - CLIP_KNEE) / span)
+    if x < 0.0 { -y } else { y }
+}
+
+/// One finished segment and the music tail it leaves for the next.
+pub struct SceneMix {
+    pub samples: Vec<f32>
+    pub tail: Vec<f32>
+}
+
+/// The finished sound of scene `i`. `prev_tail` is `music_tail(tl, i - 1)` (empty for the first
+/// scene) and `tone` is `room_tone()`; both are passed in so a run makes them once.
+pub fn mix_scene(tl: Timeline, i: u64, prev_tail: Vec<f32>, tone: Vec<f32>) -> SceneMix needs { std.tasks.Tasks } {
+    let bounds = scene_bounds(tl)
+    let sc = tl.scenes[i]
+    let first = bounds[i]
+    let frames = bounds[i + 1] - first
+    let out: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    // The music and the speech of a scene do not depend on each other: make them together.
+    let (stem, spoken) = all { music_stem(tl, i), speak_scene(tl, i) }
+    let own = std.num.min<u64>(frames * 2, stem.len())
+    for k in 0..own { out[k] = stem[k] }
+    let tail: Vec<f32> = []
+    for k in own..stem.len() { tail.push(stem[k]) }
+    // The scene before rings out over the start of this one; a tail longer than the scene is faded.
+    let carried = std.num.min<u64>(frames * 2, prev_tail.len())
+    for k in 0..carried { out[k] += prev_tail[k] }
+    if prev_tail.len() > frames * 2 {
+        let fade = std.num.min<u64>(frames, 4800)
+        for f in 0..fade {
+            let w = f.to_f32() / fade.to_f32()
+            let o = (frames - 1 - f) * 2
+            out[o] -= prev_tail[o] * (1.0 - w)
+            out[o + 1] -= prev_tail[o + 1] * (1.0 - w)
+        }
+    }
+    for k in sc.line_first..sc.line_end {
+        let l = tl.lines[k]
+        let buf = spoken[k - sc.line_first]
+        let at = ((l.start_s - sc.start_s) * audio.SR_F64 + 0.5).to_u64()
+        let n = std.num.min<u64>(buf.samples.len() / 2, if at < frames { frames - at } else { 0 })
+        for f in 0..n {
+            out[(at + f) * 2] += buf.samples[f * 2]
+            out[(at + f) * 2 + 1] += buf.samples[f * 2 + 1]
+        }
+    }
+    // The floor, the level, the ceiling, and the film's own first and last moments.
+    let total = bounds[bounds.len() - 1]
+    let edge_in: u64 = 14400
+    let edge_out: u64 = 28800
+    for f in 0..frames {
+        let film = first + f
+        let t = (film % TONE_FRAMES) * 2
+        let edge: f32 = if film < edge_in { film.to_f32() / edge_in.to_f32() } else if film + edge_out >= total { (total - 1 - film).to_f32() / edge_out.to_f32() } else { 1.0 }
+        let bed = bed_at(film)
+        out[f * 2] = soft_clip((out[f * 2] + tone[t]) * MASTER_GAIN + bed) * edge
+        out[f * 2 + 1] = soft_clip((out[f * 2 + 1] + tone[t + 1]) * MASTER_GAIN + bed) * edge
+    }
+    SceneMix { samples: move out, tail: move tail }
+}
+
+/// The finished mix for the whole film, at 48 kHz stereo: every scene's segment, end to end.
+pub fn soundtrack(tl: Timeline) -> audio.Buffer needs { std.tasks.Tasks } {
+    let bounds = scene_bounds(tl)
+    let tone = room_tone()
+    let samples: Vec<f32> = Vec.with_capacity(bounds[bounds.len() - 1] * 2)
+    let tail: Vec<f32> = []
+    for i in 0..tl.scenes.len() {
+        let mix = mix_scene(tl, i, tail, tone)
+        for v in mix.samples { samples.push(v) }
+        tail = move mix.tail
+    }
+    audio.Buffer { sample_rate: audio.SR, samples: move samples }
+}
+
+/// Makes the segments a live player asks for through `mail` until the player closes it. Scenes
+/// are usually asked for in order, so the tail of the last one made is kept; a scene asked for out
+/// of order has the music of the scene before it made first, for its tail.
+pub fn sound_worker(tl: Timeline, mail: view std.sync.Shared<std.sync.Mutex<bloodshot.SoundMail>>) needs { std.sys.Clock, std.tasks.Tasks } {
+    let tone = room_tone()
+    let tail: Vec<f32> = []
+    let tail_of: Option<u64> = .None
+    loop {
+        let next = std.sync.Shared.with_mutex(mail, |mut m| -> bloodshot.SoundTake { m.take() })
+        match move next {
+            .Closed => return
+            .Wait => std.sys.Clock.sleep(std.time.millis(3))
+            .Make { seg } => {
+                if seg >= tl.scenes.len() { continue }
+                let have = match tail_of { .Some(k) => k + 1 == seg, .None => false }
+                if seg == 0 { tail = [] } else if !have { tail = music_tail(tl, seg - 1) }
+                let mix = mix_scene(tl, seg, tail, tone)
+                tail = move mix.tail
+                tail_of = .Some(seg)
+                let samples = move mix.samples
+                std.sync.Shared.with_mutex(mail, |mut m| -> () {
+                    m.done.push(bloodshot.SoundChunk { seg, buffer: audio.Buffer { sample_rate: audio.SR, samples: samples.clone() } })
+                })
+            }
+        }
+    }
+}

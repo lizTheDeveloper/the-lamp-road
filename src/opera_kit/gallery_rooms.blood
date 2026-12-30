@@ -1,0 +1,50 @@
+/// Opera kit · gallery shots for the interiors.
+namespace bloodshot.opera_kit
+
+@derive(Copy)
+pub struct RoomsSet {
+    pub rooms: Interiors
+    pub star: Star
+}
+
+pub fn build_rooms_set(mut g: bloodshot.Geometry3D) -> RoomsSet needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    RoomsSet { rooms: build_interiors(mut g, 5u64), star: build_star(mut g, 9u64)? }
+}
+
+pub const ROOMS_SHOTS: u64 = 3u64
+pub const ROOMS_NAMES: [str; 3] = ["Bridge · Verdict", "Bridge · Candle", "Cabin · one lamp and the recorder"]
+
+pub fn rooms_shot_spikes(i: u64) -> f32 { let _ = i; 0.0 }
+
+priv fn rcam(eye: bloodshot.V3, target: bloodshot.V3, focal: f32) -> bloodshot.Camera3D {
+    bloodshot.Camera3D.photograph(eye, target, eye.sub(target).length(), 0.024, focal, 8.0)
+}
+
+priv fn rooms_cam(i: u64, lt: f32) -> bloodshot.Camera3D {
+    let u = lt / 6.0
+    if i == 0u64 { return rcam(v(1.6 - 0.8 * u, 2.3, 5.2 - 1.2 * u), v(0.0, 2.3, -6.0), 0.024) }
+    if i == 1u64 { return rcam(v(-0.5 + 0.4 * u, 1.55, 2.7 - 0.5 * u), v(0.0, 1.45, -3.0), 0.022) }
+    rcam(v(-1.25, 1.45, 1.50 - 0.25 * u), v(0.75, 1.15, -0.9), 0.020)
+}
+
+pub fn draw_rooms_shot(set: RoomsSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    s.begin_shutter(rooms_cam(i, lt), rooms_cam(i, lt + shutter), bloodshot.Trace3D { bounces: 4u32, ..kit_trace(backdrop_env(sky, BackdropParams { rotation: 2.6, strength: 1.6 })) })
+    if i == 0u64 {
+        // A blue-white star low to one side beyond the glass.
+        draw_star(mut s, lt, set.star, StarParams { center: v(-60.0, 22.0, -160.0), radius: 9.0, radiance: v(2.6, 3.1, 4.2), halo: 0.0 })
+        s.directional(set.rooms.card, v(60.0, -22.0, 160.0).unit(), 0.6, v(1.1, 1.3, 1.7))
+        draw_bridge(mut s, lt, set.rooms, BridgeParams { dress: 0u32, figures: [
+            Figure { x: -0.9, z: -3.3, pose: 0u32 }, Figure { x: 0.7, z: -3.0, pose: 1u32, turn: 0.25 }, Figure {}, Figure {}
+        ] })
+        return
+    }
+    if i == 1u64 {
+        draw_star(mut s, lt, set.star, StarParams { center: v(30.0, 8.0, -120.0), radius: 14.0, radiance: v(5.0, 2.6, 0.8), halo: 0.0 })
+        s.directional(set.rooms.card, v(-30.0, -8.0, 120.0).unit(), 0.6, v(3.0, 1.7, 0.6))
+        draw_bridge(mut s, lt, set.rooms, BridgeParams { dress: 1u32, blue_light: 1.0, figures: [
+            Figure { x: -1.5, z: -1.6, pose: 4u32, turn: -0.2 }, Figure { x: 0.2, z: -1.9, pose: 2u32 }, Figure { x: 1.9, z: -1.2, pose: 0u32, turn: 0.3 }, Figure {}
+        ] })
+        return
+    }
+    draw_cabin(mut s, lt, set.rooms, CabinParams { recorder: recorder_pulse(lt) })
+}

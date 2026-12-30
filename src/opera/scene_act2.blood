@@ -1,0 +1,271 @@
+/// Act II · the cradle.
+namespace bloodshot.opera
+
+priv const EGG_KEY: bloodshot.V3 = bloodshot.V3 { x: 2.9, y: 2.86, z: 2.8 }
+priv const EGG_KEY_DIR: bloodshot.V3 = bloodshot.V3 { x: -0.84, y: -0.48, z: 0.12 }
+priv const EGG_FROM: bloodshot.V3 = bloodshot.V3 { x: 0.52, y: 0.26, z: 0.81 }
+
+// ── a2s1 · the eggshell ──────────────────────────────────────────────────────
+
+/// Distance from the shell's centre through the approach: constant proportional growth, so the
+/// shell fills the frame and then goes on growing.
+priv fn egg_dist(c: Ctx, t: f32) -> f32 {
+    let u = span(0.0, c.len, t)
+    mixlog(185.0, 30.5, 0.75 * u + 0.25 * glide(u))
+}
+
+priv fn egg_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, c.len, t)
+    let d = egg_dist(c, t)
+    let dir = bloodshot.Transform3D {}.rotated_about(v(0.0, 1.0, 0.0), 0.10 * u).vector(EGG_FROM.unit())
+    cam(dir.mul(d), vmix(v(7.0, -2.5, 0.0), v(1.0, 1.5, 3.0), glide(u)), mixlog(0.046, 0.026, u))
+}
+
+/// a2s1 · a broken eggshell bigger than a world, glowing from inside.
+pub fn eggshell(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = egg_cam(c, c.t)
+    c.expose(mut s, lens, egg_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_ABYSS, 0.6, 0.8), Budget { bounces: 2u32 }))
+    bloodshot.opera_kit.draw_eggshell(mut s, c.t, k.egg, bloodshot.opera_kit.EggshellParams {
+        spread: 0.18 + 0.0002 * c.t, key: EGG_KEY, key_dir: EGG_KEY_DIR, ember: 1.15, inside: true
+    })
+    // The Candle drops out of her jump beside us and goes on ahead: a speck against the shell.
+    let fwd = lens.eye.unit().mul(-1.0)
+    let side = fwd.cross(v(0.0, 1.0, 0.0)).unit()
+    let lead = 16.0 + 2.4 * c.t + 0.045 * c.t * c.t
+    let at = lens.eye.add(fwd.mul(lead)).add(side.mul(2.4 + 0.02 * c.t)).add(v(0.0, -1.3 - 0.01 * c.t, 0.0))
+    let place = nose_to(at, at.add(fwd).add(side.mul(-0.03)), v(0.0, 1.0, 0.0), 0.22)
+    let ph = (c.t - 0.4) / 3.0
+    if bloodshot.opera_kit.jump_ship_visible(ph, true) || ph >= 1.0 {
+        bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams { place, halo: 0.0, engine: 0.8, beacon_radius: 0.05 + 0.004 * c.t })
+    }
+    if ph < 1.0 {
+        bloodshot.opera_kit.draw_jump(mut s, c.t, k.jump, bloodshot.opera_kit.JumpParams { place: nose_to(at, at.add(fwd), v(0.0, 1.0, 0.0), 1.0), phase: ph, arriving: true, length: 40.0, radius: 0.16, halo: false })
+    }
+    look(0.0, 1.0)
+}
+
+// ── a2s2 · Cradle wakes ──────────────────────────────────────────────────────
+
+priv fn wakes_ship(c: Ctx, t: f32) -> bloodshot.V3 {
+    let hatch = bloodshot.opera_kit.eggshell_hatch_dir()
+    let cp = bloodshot.opera_kit.eggshell_cradle_point()
+    let u = span(0.0, c.len, t)
+    vmix(hatch.mul(14.0).add(v(1.0, 0.6, -0.6)), cp.mul(0.45), 0.85 * u + 0.15 * glide(u))
+}
+
+priv fn wakes_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let hatch = bloodshot.opera_kit.eggshell_hatch_dir()
+    let cp = bloodshot.opera_kit.eggshell_cradle_point()
+    let u = glide(span(0.0, c.len, t))
+    // Follow her in through the crack, then stop and let her go.
+    let eye = hatch.mul(16.5 - 6.5 * settle(span(0.0, c.len * 0.7, t))).add(v(2.2, 1.6 + 0.8 * u, -1.6))
+    cam(eye, vmix(wakes_ship(c, t), cp.mul(0.70), glide(span(0.0, c.len * 0.55, t))), mixf(0.022, 0.017, u))
+}
+
+/// a2s2 · the inside of the shell lighting up, rib by rib.
+pub fn cradle_wakes(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, wakes_cam(c, c.t), wakes_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_ABYSS, 0.6, 0.7), Budget { bounces: if c.tier >= 2u32 { 1u32 } else { 2u32 }, exposure: 0.95 }))
+    // One pale blue light, then lines of it running outward, slowly.
+    let wake = 0.02 + 0.98 * ramp(0.5, c.len - 6.0, c.t)
+    bloodshot.opera_kit.draw_eggshell(mut s, c.t, k.egg, bloodshot.opera_kit.EggshellParams { spread: 0.18, ember: 0.10, wake, key: EGG_KEY.mul(0.5), key_dir: EGG_KEY_DIR })
+    let at = wakes_ship(c, c.t)
+    let cp = bloodshot.opera_kit.eggshell_cradle_point()
+    bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams {
+        place: nose_to(at, cp.mul(0.5), v(0.0, 1.0, 0.0), 0.11), halo: if c.volumes(false) { 1.0 } else { 0.0 }, search: 60.0, engine: 0.4, beacon_radius: 0.05
+    })
+    look(0.0, 1.1)
+}
+
+// ── a2s3 · the dead road ─────────────────────────────────────────────────────
+
+priv fn road_eye(c: Ctx, t: f32) -> bloodshot.V3 {
+    let e = glide(span(2.0, c.len * 0.62, t))
+    v(-3.6 - 3.4 * e, -1.6 + 8.1 * e, -5.5 - 6.5 * e).add(v(0.012 * t, 0.0, 0.02 * t))
+}
+
+priv fn road_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let e = glide(span(2.0, c.len * 0.62, t))
+    // The crane up, then the tilt and slow push to where the line points.
+    let far = glide(span(c.line(3, c.len * 0.5), c.line_end(4, c.len * 0.8), t))
+    let tgt = vmix(vmix(v(0.9, 0.9, 30.0), v(1.5, -0.5, 70.0), e), v(-4.0, 19.0, 900.0), far)
+    cam(road_eye(c, t), tgt, mixlog(mixf(0.024, 0.030, e), 0.058, far))
+}
+
+/// a2s3 · a thousand dead lanterns in a straight line to the vanishing point.
+pub fn dead_road(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, road_cam(c, c.t), road_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_ABYSS, 2.2, 1.25), Budget { bounces: 2u32 }))
+    bloodshot.opera_kit.draw_lanterns(mut s, c.t, k.lanterns, bloodshot.opera_kit.LanternsParams {
+        eye: road_eye(c, c.t), ember_index: 23u32, ember: 1.6 - 1.1 * ramp(0.0, c.len, c.t)
+        sweep: -1.5 + 1.25 * c.t, key: v(0.9, 1.0, 1.25), key_dir: v(0.75, -0.45, 0.5)
+    })
+    // Where the road points: a tiny smudge of gold.
+    // Where the road points: a tiny smudge of gold, and at the heart of it a black dot.
+    let gold = v(-40.0, 190.0, 9600.0)
+    bloodshot.opera_kit.draw_furnace(mut s, c.t, k.furnace, bloodshot.opera_kit.FurnaceParams {
+        place: bloodshot.Transform3D.at(gold).rotated_about(v(1.0, 0.0, 0.25).unit(), 1.25).scaled(15.0, 15.0, 15.0), eye: road_eye(c, c.t), brightness: 1.25, light: 0.0
+    })
+    look(0.0, 1.15)
+}
+
+// ── a2s4 · sensor fault ──────────────────────────────────────────────────────
+
+priv fn cabin_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = 0.5 * span(0.0, c.len, t) + 0.5 * settle(span(0.0, c.len, t))
+    cam(v(-1.25 + 0.10 * u, 1.45, 1.55 - 0.55 * u), v(0.75, 1.15, -0.9), mixf(0.019, 0.022, u))
+}
+
+/// a2s4 · two people, one lamp, and the recorder listening.
+pub fn sensor_fault(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, cabin_cam(c, c.t), cabin_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_ABYSS, 2.6, 1.4), Budget { bounces: if c.tier >= 2u32 { 3u32 } else { 4u32 } }))
+    // The pale shell beyond the round window.
+    bloodshot.opera_kit.draw_eggshell(mut s, c.t, k.egg, bloodshot.opera_kit.EggshellParams {
+        place: bloodshot.Transform3D.at(v(86.0, 9.0, -260.0)), ember: 0.0, inside: false
+    })
+    // Lit by a sun, not a far point light: a strong point light outside starves the cabin lamp of samples.
+    s.directional(k.card, v(0.62, -0.42, -0.66).unit(), 0.6, v(3.4, 3.3, 3.1))
+    bloodshot.opera_kit.draw_cabin(mut s, c.t, k.rooms, bloodshot.opera_kit.CabinParams { recorder_present: false })
+    // The recorder in its socket on the wall between them, listening.
+    draw_recorder(mut s, k, bloodshot.Transform3D.at(v(1.05, 1.35, -1.64)), 1.0, bloodshot.opera_kit.recorder_pulse(c.t), false)
+    look(0.0, 1.0)
+}
+
+// ── a2s5 · the eggshell breaking a second time ───────────────────────────────
+
+priv const BREAK_FLEET: bloodshot.V3 = bloodshot.V3 { x: 44.0, y: 4.0, z: 36.0 }
+priv const BREAK_SHIP_K: f32 = 0.30
+
+priv fn break_fire_at(c: Ctx) -> f32 { c.line_end(4, c.len * 0.3) - 0.6 }
+priv fn break_chase_at(c: Ctx) -> f32 { c.line(7, c.len * 0.5) - 0.4 }
+priv fn break_wide_at(c: Ctx) -> f32 { c.line_end(7, c.len * 0.55) + 14.5 }
+
+priv fn break_wave(time: f32) -> bloodshot.opera_kit.JumpWaveParams {
+    // The needles run in toward the shell: local -Z points from the shell out to the fleet.
+    let place = bloodshot.Transform3D.look_at(BREAK_FLEET, BREAK_FLEET.mul(2.0), v(0.0, 1.0, 0.0))
+    bloodshot.opera_kit.JumpWaveParams { place, seed: 5u64, count: 13u32, extent: v(22.0, 9.0, 7.0), time, duration: 3.2, sweep: 13.0, length: 50.0, radius: 0.10, brightness: 0.7 }
+}
+
+priv fn break_ship(i: u64) -> bloodshot.V3 {
+    let w = break_wave(0.0)
+    w.place.point(bloodshot.opera_kit.jump_wave_point(w, i))
+}
+
+/// Where ship `i`'s beam lands on the shell.
+priv fn break_hit(i: u64) -> bloodshot.V3 {
+    let p = break_ship(i)
+    let d = p.unit().add(v(0.45 * bloodshot.opera_kit.sgn(77u64, i, 0u64), 0.5 * bloodshot.opera_kit.sgn(77u64, i, 1u64), 0.45 * bloodshot.opera_kit.sgn(77u64, i, 2u64))).unit()
+    d.mul(20.6)
+}
+
+priv fn break_wide_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, break_chase_at(c), t)
+    cam(v(84.0 - 14.0 * u, 12.0 + 2.0 * u, 92.0 - 18.0 * u), v(14.0 - 4.0 * u, 0.0, 6.0), mixf(0.030, 0.034, u))
+}
+
+/// The Candle's way out: up through the hatch and away, weaving between the pieces.
+priv fn chase_ship(st: f32) -> bloodshot.V3 {
+    let d = bloodshot.opera_kit.eggshell_hatch_dir()
+    let side = d.cross(v(0.0, 1.0, 0.0)).unit()
+    let up = side.cross(d)
+    // She gathers speed gently: at 0.035 the lit edges of the pieces she passes late in the chase crossed
+    // one patch of the frame 4 times in a second.
+    d.mul(8.0 + 1.5 * st + 0.012 * st * st).add(side.mul(2.6 * std.f32.sin(0.55 * st + 0.4))).add(up.mul(1.5 * std.f32.sin(0.38 * st + 2.0)))
+}
+
+priv fn chase_cam(st: f32) -> bloodshot.Camera3D {
+    let p = chase_ship(st - 0.25)
+    let ahead = chase_ship(st + 2.6)
+    let d = bloodshot.opera_kit.eggshell_hatch_dir()
+    let up = d.cross(v(0.0, 1.0, 0.0)).unit().cross(d)
+    cam(p.add(up.mul(0.42)).add(d.mul(-0.95)), ahead.add(up.mul(0.1)), 0.020)
+}
+
+priv fn break_last_cam(st: f32) -> bloodshot.Camera3D {
+    cam(v(118.0, 34.0, 132.0 - 0.25 * st), v(0.0, -2.0, 0.0), 0.038)
+}
+
+/// The beams and the slow blooms they raise along the shell. `tf` is seconds since the firing began.
+priv fn break_fire(k: Kit, mut s: bloodshot.Scene3D, tf: f32, level: f32, blooms: u64) {
+    if tf <= 0.0 { return }
+    for i in 0u64..13u64 {
+        let start = 0.9 * i.to_f32() * 0.55
+        let lv = bloodshot.opera_kit.fx_ramp(tf, start, 1.2, 600.0, 1.0) * level * (0.75 + 0.25 * std.f32.sin(0.7 * tf + i.to_f32()))
+        if lv > 0.01 {
+            bloodshot.opera_kit.draw_beam(mut s, k.fx, bloodshot.opera_kit.BeamParams { from: break_ship(i), to: break_hit(i), radius: if i == 0u64 { 0.09 } else { 0.05 }, level: lv })
+        }
+    }
+    for j in 0u64..blooms {
+        // Each bloom opens where a beam lands, lives nine seconds, and another opens after it.
+        let i = (j * 5u64) % 13u64
+        let period: f32 = 11.0
+        let phase = tf - 1.5 - 1.7 * j.to_f32()
+        if phase > 0.0 {
+            let n = std.f32.floor(phase / period)
+            let age = phase - n * period
+            let at = break_hit(i).add(v(2.0 * bloodshot.opera_kit.sgn(78u64, j, n.to_u64()), 2.0 * bloodshot.opera_kit.sgn(79u64, j, n.to_u64()), 0.0))
+            bloodshot.opera_kit.draw_explosion(mut s, k.fx, bloodshot.opera_kit.ExplosionParams { seed: j * 7u64 + n.to_u64(), at, radius: 5.5, age, life: 9.0, level, soft: false })
+        }
+    }
+}
+
+/// a2s5 · the eggshell breaking a second time.
+pub fn break_the_shell(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let fire_at = break_fire_at(c)
+    let chase_at = break_chase_at(c)
+    let wide_at = break_wide_at(c)
+    let tf = c.t - fire_at
+    // The shell comes apart, continents tumbling in slow motion.
+    let g = span(2.0, 60.0, tf)
+    let env = k.sky(SKY_ABYSS, 0.6, 0.8)
+    if c.t < chase_at {
+        let lens = break_wide_cam(c, c.t)
+        c.expose(mut s, lens, break_wide_cam(c, c.t + c.shutter_s), c.trace(env, Budget { bounces: 2u32 }))
+        bloodshot.opera_kit.draw_eggshell(mut s, c.t, k.egg, bloodshot.opera_kit.EggshellParams { spread: 0.18 + 0.9 * g * g, tumble: 0.5 * g * g, key: EGG_KEY, key_dir: EGG_KEY_DIR, inside: c.tier <= 1u32 })
+        // Jump needles open one after another: a dozen cruisers, and the huge Verdict.
+        let wave = break_wave(c.t - 0.3)
+        bloodshot.opera_kit.draw_jump_wave(mut s, c.t, k.jump, wave)
+        for i in 0u64..13u64 {
+            if bloodshot.opera_kit.jump_wave_phase(wave, i) > 0.55 {
+                let p = break_ship(i)
+                let ship = if i == 0u64 { k.concord.flagship } else if i % 3u64 == 0u64 { k.concord.frigate } else { k.concord.cruiser }
+                bloodshot.opera_kit.draw_capital_ship(mut s, c.t, ship, bloodshot.opera_kit.ShipParams { place: bow_to(p, p.mul(-1.0), v(0.0, 1.0, 0.0), BREAK_SHIP_K), engine: 0.5 })
+            }
+        }
+        bloodshot.opera_kit.wl_far_light(mut s, k.card, BREAK_FLEET, EGG_KEY_DIR, v(2.6, 2.6, 2.5), 400.0)
+        break_fire(k, mut s, tf, 1.0, if c.tier >= 3u32 { 3u64 } else { 5u64 })
+        return look(0.0, 1.0)
+    }
+    if c.t < wide_at {
+        // The chase: close behind her, between the tumbling pieces.
+        let st = c.t - chase_at
+        c.expose_shot(mut s, chase_cam(st), chase_cam(st + c.shutter_s), st, c.trace(env, Budget { bounces: 2u32 }))
+        bloodshot.opera_kit.draw_eggshell(mut s, c.t, k.egg, bloodshot.opera_kit.EggshellParams { spread: 0.40 + 0.012 * st, tumble: 0.25 + 0.015 * st, key: EGG_KEY, key_dir: EGG_KEY_DIR, ember: 0.35 })
+        let at = chase_ship(st)
+        let place = nose_to(at, chase_ship(st + 0.5), v(0.0, 1.0, 0.0).add(chase_ship(st + 0.5).sub(chase_ship(st - 0.5)).cross(bloodshot.opera_kit.eggshell_hatch_dir()).mul(0.35)), 0.085)
+        let ph = (st - (wide_at - chase_at - 3.0)) / 3.2
+        if bloodshot.opera_kit.jump_ship_visible(ph, false) {
+            bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams { place, engine: 1.0, halo: 0.0, crevice: 0.0 })
+        }
+        if ph > 0.0 {
+            bloodshot.opera_kit.draw_jump(mut s, c.t, k.jump, bloodshot.opera_kit.JumpParams { place: nose_to(at, chase_ship(st + 0.5), v(0.0, 1.0, 0.0), 1.0), phase: ph, length: 70.0, radius: 0.22, halo: c.volumes(false) })
+        }
+        // Fighters behind her, and missiles drawing curved trails. The fighters pass close by the lens, so
+        // their streaks are thin and held down: at 0.008 and 0.4 three of them crossing one patch of the
+        // frame in a second, with a lit piece of shell, made 4 flashes there.
+        let from = chase_ship(st - 9.0)
+        bloodshot.opera_kit.draw_fighters(mut s, k.fx, c.t, bloodshot.opera_kit.FighterParams { seed: 3u64, count: 22u32, from, to: chase_ship(st + 3.0), progress: 0.52 + 0.012 * st, spread: 1.6, streak: 0.35, radius: 0.005, level: 0.26 })
+        for m in 0u64..3u64 {
+            let t0 = 1.5 + 4.2 * m.to_f32()
+            bloodshot.opera_kit.draw_missiles(mut s, k.fx, st, bloodshot.opera_kit.MissileParams { seed: 20u64 + m, from: chase_ship(t0 - 7.0).add(v(1.5, 0.5, 0.0)), to: chase_ship(t0 + 5.2).add(v(0.8 * bloodshot.opera_kit.sgn(9u64, m, 0u64), 0.6, 0.0)), count: 3u32, t0, flight: 6.5, spread: 0.3, radius: 0.008, level: 0.45 })
+        }
+        return look(0.0, 1.0)
+    }
+    // Wide and still: the shell folding in on its ember, the blooms fading to drifting sparks.
+    let st = c.t - wide_at
+    let u = span(0.0, c.len - wide_at, st)
+    c.expose_shot(mut s, break_last_cam(st), break_last_cam(st + c.shutter_s), st, c.trace(env, Budget { bounces: 2u32 }))
+    bloodshot.opera_kit.draw_eggshell(mut s, c.t, k.egg, bloodshot.opera_kit.EggshellParams {
+        spread: 0.62 - 0.34 * glide(u), tumble: 0.9 + 0.5 * u, ember: 1.0 - 0.6 * u, key: EGG_KEY, key_dir: EGG_KEY_DIR, inside: c.tier <= 1u32
+    })
+    break_fire(k, mut s, tf, 1.0 - ramp(0.0, 4.0, st), if c.tier >= 3u32 { 3u64 } else { 5u64 })
+    look(0.0, 1.0)
+}

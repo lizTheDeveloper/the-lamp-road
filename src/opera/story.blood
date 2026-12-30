@@ -1,0 +1,255 @@
+/// The story script the film speaks. Generated from STORY.md by `story_sync.sh`; edit the story
+/// there. Format: `core_script.blood`.
+namespace bloodshot.opera
+
+pub const STORY: str = """
+TITLE THE LAMP ROAD
+ACT I — THE FOURTH STAR
+SCENE a1s1_recorder — 47 s
+[8 s of the plunge before the first word]
+NARRATOR: This is a flight recorder. It was found drifting at the top of an old road, with one light still on.
+NARRATOR: It belonged to a small survey ship called Candle. Everything you are about to hear was inside it.
+NARRATOR: The voices are rebuilt from what was left, so they will sound a little strange. Forgive them. The people were real.
+NARRATOR: I have listened to this recording more times than I can count. And I can count very high.
+SCENE a1s2_linden — 54 s
+NARRATOR: One year earlier. The ring city of Linden. A message, from a boy named Tam, to his sister.
+TAM [recording; bright, out of breath]: Wren! It's me. It's Tam. The sun's gone funny. It's got black bits on it, like leaves. They said don't look. I looked.
+TAM: Everybody's running, and nobody will say why. So I said our rhyme. One for the window. One for the stair. One for the dark, so it knows we are there.
+TAM: I'm not scared. Well. A bit. There's a ship coming, a big one. When it gets here, I'm going to
+[hard cut to silence, 4 s]
+NARRATOR: The message ends there. Linden was the fourth star to go out.
+SCENE a1s3_cold_ring — 48 s
+NARRATOR: The survey ship Candle. Captain Tova Idris. Engineer Pell. And at the helm, Wren, who grew up in the city below.
+PELL [dry]: Readings are in. You won't like them. I don't like them, and I like most readings.
+IDRIS: Go on, Pell.
+PELL: The star isn't dead. It's all still there, burning away. Something has put a coat on it.
+IDRIS: A coat.
+PELL: Little black scales. Billions of them. They drink the light, and let out nothing but a bit of warmth round the edges.
+WREN [quiet]: Forty ships left here. Nobody kept a list.
+IDRIS: Wren. Eyes front.
+WREN: Yes, Captain.
+SCENE a1s4_asha_fleet — 64 s
+NARRATOR: Four stars had gone out, in a line. The next star on that line was Asha. Nine million people lived there.
+NARRATOR: Two great powers, the Concord and the Reach, each blamed the other. The Concord sent its fleet. And its admiral.
+ROOK [quiet, unhurried]: Four stars. Eleven million people on the ice. The Reach calls it an accident. I call it a weapon.
+ORU [old, wry]: You have no proof it is theirs, Admiral.
+ROOK: I have four dark stars and a frightened council, Envoy Oru. I do not need proof. I need ships. And now I have them.
+ROOK: And I have the Spike. It breaks a star. One star, to save all the rest.
+ORU: You are looking forward to it.
+[cut to the single window]
+ORU [low, a private channel]: Tova. It's Oru. Find out what this thing is. Quickly. Before he finds a use for it.
+SCENE a1s5_the_line — 30 s
+NARRATOR: A line has two ends. Everyone was watching where this one was going.
+IDRIS: Pell. Run the line backwards. Where does it start?
+PELL: Nowhere. Empty space. No star, no world, nothing on any chart.
+IDRIS: Then that is where we go. Wren, take us out.
+WREN: Captain, Asha is the other way.
+IDRIS: I know which way Asha is. Jump.
+ACT II — THE CRADLE
+SCENE a2s1_eggshell — 46 s
+[18 s without speech]
+PELL: Well. It's not on the chart because it's older than the chart.
+WREN: It's a wreck. Something blew it apart.
+PELL: No. Wrecks cave in. Look at the pieces. All of it broke outwards. From the inside.
+WREN: Like an egg.
+PELL: I was going to say something cleverer than that. But yes. Like an egg.
+SCENE a2s2_cradle_wakes — 53 s
+CRADLE [slow, even, every word placed]: You are small. You are warm. You are not the one I wait for.
+IDRIS: Who is speaking?
+CRADLE: I am the cradle. I kept the young one cold, and asleep, until the road was ready.
+CRADLE: The road was not ready. The young one woke. It was hungry. It left.
+PELL: Hungry for what?
+CRADLE: Light. All young things eat.
+WREN [hard]: It ate my home.
+CRADLE: It did not know you were there. It does not know anything. It is nine hundred thousand years old. It is three years awake.
+IDRIS: Where are its parents?
+CRADLE: They leave the egg. They leave the road. They go on. It is their way.
+SCENE a2s3_dead_road — 51 s
+CRADLE: This is the road. One thousand lamps. They were to burn until the young one woke, and lead it to the great fire.
+PELL: They're all dead.
+CRADLE: I counted them going out. It took a long time. I am good at counting.
+IDRIS: What is the great fire?
+PELL: That one I can answer. It's a black hole. We call it the Furnace. The ring of fire around it gives off more light than ten thousand stars.
+CRADLE: Food for ever. And no one small lives there.
+PELL: So the road went dark. The baby woke, looked for the brightest thing it could find, and found us.
+SCENE a2s4_sensor_fault — 47 s
+TAM [recording, tinny]: I'm not scared. Well. A bit.
+IDRIS: How many times is that?
+WREN: I don't count. He was six, Captain. I raised him. I made up that rhyme so he could sleep.
+IDRIS: I saw the first one go out. The first star. Three years ago, on a night watch. I wrote two words in the log. Sensor fault. Then I went to dinner.
+WREN: You couldn't have known.
+IDRIS: I could have looked twice. I look twice now.
+WREN: When we find it. Whatever Cradle says it is. I want to be the one who fires.
+IDRIS: Noted.
+SCENE a2s5_break_the_shell — 74 s
+ROOK: Survey ship Candle. This is Admiral Rook. You have been hard to follow. Send me everything you have found.
+IDRIS: Admiral, it is not a weapon. It's alive. It's a young animal, and nobody sent it.
+ROOK: I know.
+IDRIS: You know.
+ROOK: Proof that no one is to blame is no use to me, Captain. A fleet will not sail against bad luck. All ships. Break the shell.
+CRADLE: Captain. I can be made small. Carry me.
+IDRIS: Pell, get that light aboard. Wren, get us out!
+WREN: Hold on to something.
+[24 s without speech: the chase, the jump, the shell folding]
+CRADLE [calm]: I was a cradle for nine hundred thousand years. Now I am luggage.
+ACT III — THE VOICE IN THE DARK
+SCENE a3s1_nebula — 50 s
+NARRATOR: The Candle hid in a cloud where stars are born. Engineer Pell complained, and then thought.
+PELL: Cradle. How does it choose where to go?
+CRADLE: It goes to the brightest thing.
+PELL: That's it? That's the whole plan?
+CRADLE: It is a very young plan.
+PELL: And for a hundred years, the brightest thing out here has been us. Our cities. Our beacons. Our radio.
+WREN: Radio isn't light.
+PELL: Radio is light, Wren. Just the long, slow kind. We have been shouting in the dark, and wondering why something came.
+IDRIS: Then it can be led. Wren, set a course to meet it.
+SCENE a3s2_the_dark_passes — 36 s
+[18 s without speech]
+NARRATOR: The recorder cannot tell you what the dark wanted. I can. It was hungry. It had been hungry since the moment it woke. That is all. That is the whole of the monster.
+SCENE a3s3_first_words — 75 s
+IDRIS: Scout is clear. Wren, lamp on. Nice and slow.
+WREN: Lamp on. It's turning. Captain, the whole thing is turning to look at me.
+PELL: I'm getting radio from inside it. That can't be right.
+MOTH [Tam's voice, vast and slow]: Wren. It's me.
+WREN: Tam?
+MOTH: It's me. It's Tam. The sun's gone funny.
+WREN: No. No. Captain, it has his voice. It has his voice!
+PELL: Radio is light. It drank his message with all the rest. I'm sorry, Wren. It's the only voice it has.
+WREN [cold]: Weapons are hot. You said noted, Captain. I am at the trigger.
+IDRIS: It's your call, Wren. I'll look twice with you.
+MOTH: One for the window. One for the stair. One for the dark. So it knows we are there.
+[silence, 5 s]
+MOTH: Are you there?
+[silence, 7 s]
+WREN [breaking, then steady]: Yes. I'm here. I'm right here.
+SCENE a3s4_naming — 65 s
+NARRATOR: It had one message to make all its words from. So they began with those.
+MOTH: What is window?
+WREN: A hole you look through. To see what's outside.
+MOTH: What is scared?
+WREN: It's how I feel right now. And how he felt, when you came.
+MOTH: I am a bit.
+WREN [half a laugh]: Yes. Me too.
+MOTH: Is Tam a lamp?
+WREN: No. Tam is a boy. He's small. He lived beside a star you ate.
+MOTH: Small things live in the light?
+WREN: All of us. Every star you can see. That's where we keep everything.
+MOTH: I did not know. I was hungry.
+WREN: I know you were.
+MOTH: What am I?
+WREN: You go to the brightest thing, and you don't know any better. Yet. Where I come from, that's called a moth.
+MOTH: Moth. I am Moth.
+SCENE a3s5_rook_knew — 59 s
+NARRATOR: The Candle sent the voice to Envoy Oru. Oru played it for the admiral.
+MOTH [recording]: I am Moth.
+ORU: It speaks, Admiral. It has a name.
+ROOK: My probes heard it speak months ago. A parrot speaks. A parrot has not put eleven million people on the ice.
+ORU: You knew. And you told the council it was the Reach.
+ROOK: I told them what would give me a fleet. It will come to Asha. It will wrap this star. Then I fire the Spike, and break the star with it inside.
+ORU: There are nine million people on Asha.
+ROOK: There are four hundred billion in the Concord. I can count, Envoy. Can you?
+NARRATOR: That was when the Reach fleet arrived. They could count too.
+ACT IV — THE BATTLE OF ASHA
+SCENE a4s1_two_fleets — 23 s
+ORU [urgent, the channel failing]: This is Envoy Oru to the Reach fleet. Do not fire. The Concord is not here for you. I say again
+ROOK: Close that channel.
+[static, then nothing]
+NARRATOR: No one agrees who fired first. The recorder was not there. It doesn't matter. It never does.
+SCENE a4s2_battle — 73 s
+[52 s without speech]
+NARRATOR: And then, in the middle of it, the light changed.
+PELL: Candle is through the jump. Oh, no. No. It got here first.
+IDRIS: This is the survey ship Candle, to all ships. Cease fire. Look at your star.
+SCENE a4s3_wait — 37 s
+ROOK: All ships, hold your line. Spike crew, stand by.
+WREN: Moth! Moth, it's Wren. Stop. Not this one. There are small things here. Millions of them.
+MOTH: Hungry.
+WREN: I know. I know you are. I will find you food, I promise. But you have to wait.
+MOTH: What is wait?
+WREN: It's being hungry, and not eating yet. It's the hard part.
+MOTH: I am a bit scared.
+WREN: Me too. Wait with me.
+SCENE a4s4_breaking_lamps — 52 s
+NARRATOR: There is one channel no admiral may close. The treaty band. Every warship must carry it, by a law older than both fleets.
+NARRATOR: Envoy Oru opened it, and held it out to the dark.
+MOTH [on every ship at once]: Why are you breaking your lamps?
+[silence, 9 s; the firing dies away]
+ORU: That is your weapon. Admiral Rook has known it for months. It is a child. It is hungry. And it has asked you a question.
+ORU: I would like to hear one of you answer it.
+[silence, 5 s]
+SCENE a4s5_one_thousand — 73 s
+PELL: Here is the plan. It's a bad plan. It's the only one. A jump drive held open shines in the deep like a lamp.
+PELL: Put a lit ship at every step from here to the Furnace, and it will follow them down.
+IDRIS: How many ships?
+CRADLE: One thousand. As before.
+PELL: And a drive held open burns out in an hour. Every ship on that road ends up dead in space.
+IDRIS: Dead in space is not dead. Candle to all ships. Concord. Reach. Refuge ships. Anything with a drive. I need a thousand lamps.
+NARRATOR: They came. Warships. Freighters. Refuge ships with families aboard. Cradle counted them.
+CRADLE: Nine hundred and ninety-nine.
+IDRIS: Admiral Rook. The road has a gap.
+ROOK: You are asking me to feed it.
+IDRIS: I'm asking you to end it. It's the same thing, Admiral. It just doesn't look like winning.
+[no answer, 4 s]
+ACT V — THE LAMP ROAD
+SCENE a5s1_lighting — 41 s
+PELL [a roll call, steady]: Lamp one. Concord cruiser Anvil. Lit.
+PELL: Lamp two. Reach carrier Sparrow. Lit.
+PELL: Lamp three. Freighter Long Haul. Lit.
+NARRATOR: It went on like that for a long time. I will not read you all the names. I know them by heart.
+PELL: Lamp six hundred and forty. Refuge ship Heron. Lit.
+PELL: Lamp six hundred and forty-one. No answer.
+WREN: Moth. See the lamps? One for the window. One for the stair.
+MOTH: One for the dark.
+WREN: That's you. Follow me.
+SCENE a5s2_the_run — 57 s
+[16 s without speech]
+WREN: Good. Good, Moth. Keep coming. Lamp two hundred. Lamp three hundred.
+PELL: Drives are burning out behind you, right on time. Nobody is hurt. They're just very annoyed.
+WREN: Lamp six hundred and forty. Next one is... there's nothing. Captain, there's no lamp.
+MOTH: No lamp. Bright behind. Big bright behind.
+WREN: No. Moth, don't turn round. Stay with me. Moth!
+[silence, 6 s]
+ROOK [flat, quiet]: Verdict. Lamp lit.
+NARRATOR: The recorder does not say why.
+SCENE a5s3_furnace — 72 s
+[16 s without speech]
+PELL: Last lamp. That's us. And here is the part I left out of the plan. Down here the Furnace pulls too hard. When our drive burns out, we don't drift. We fall.
+IDRIS: I read your plan, Pell. I looked twice. Take Cradle and get to the boat. Wren will pick you up.
+WREN: Captain, no. Lock the drive open and come with them.
+IDRIS: It needs a hand on it, and it's my ship. Someone has to hold the lamp at the bottom of the stair.
+[a pause, 2 s]
+IDRIS: You have someone to find, pilot. Go and find him. That is an order.
+CRADLE: Captain Idris. You are small. You are warm. I will remember you were here.
+SCENE a5s4_feeding — 72 s
+[32 s without speech]
+MOTH [soft, astonished]: Oh.
+MOTH: Not hungry.
+CRADLE: One thousand lamps. I counted. The road was ready.
+IDRIS [calm, close to laughing, the signal failing]: Candle to all ships. It's feeding. The drive has gone. I am going down. And I don't mind, because you should see this. It has wings. It is the most beautiful thing I have ever
+[her last word stretches and falls in pitch, slower and lower, into a hum that fades; 7 s]
+MOTH: Wren. I caught the lamp.
+WREN [crying]: I know. I know you did. You followed every one.
+SCENE a5s5_the_rest — 60 s
+MOTH: Wren. I kept this. It is not food. It is yours.
+TAM [recording, whole now]: There's a ship coming, a big one. When it gets here, I'm going to save you the window seat. It's called the Heron. It goes to Asha. Come and find me. Okay. Bye. It's Tam. Bye.
+WREN: Heron. Pell. Heron!
+PELL: Lamp six hundred and forty. Drive burnt out. Adrift. All aboard well. Well? Go on.
+WREN: Refuge ship Heron, this is Wren. I'm looking for a boy called Tam.
+[silence, 4 s]
+TAM [live, a year older, cross]: Wren? You're late.
+WREN [laughing and crying]: I know. I'm sorry. I had to leave a lamp on for someone.
+ORU [dry]: Eight hundred warships, and not one of them can move. I have waited forty years for talks this easy.
+SCENE a5s6_nine_minutes — 109 s
+[6 s on the still room]
+NARRATOR: The recording ends there. You may be wondering how I came to have it.
+NARRATOR: I was there. I was small then. Wren called me Moth.
+NARRATOR: That was sixty-one years ago, as you count them. I have spent those years learning enough words to tell this properly. Cradle taught me to count. Wren taught me the rest.
+NARRATOR: I told her I caught the lamp. I had so few words. She thought I meant the light. I meant the ship.
+NARRATOR: I did not know how to hold things then. So I held it very still, at the edge of the Furnace, where time runs slow. I am holding it now.
+NARRATOR: For Captain Idris, it has been nine minutes. She is still in the middle of her sentence.
+NARRATOR: I can hold her. I cannot open the door. My smallest hand is wider than her ship. That needs someone your size.
+NARRATOR: So I have sent you her recorder. The road is lit. I light it myself now. Come and get your captain. Come and hear how her sentence ends.
+[4 s of music alone]
+NARRATOR: One for the window. One for the stair. One for the dark. So you know I am there.
+[the amber light, 8 s; out]
+"""

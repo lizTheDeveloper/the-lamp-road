@@ -1,0 +1,117 @@
+/// Everything typeset: subtitles, the title card, act cards and the end credits. All sizes and
+/// positions are fractions of the canvas, so the picture is the same at every play tier, and
+/// nothing moves: type only fades (a moving line shimmers on the pixel grid at low resolution).
+///
+/// Subtitles sit on a fixed bottom line, centred, white over a soft scrim that fades with them, at most two rows. Each
+/// cue is timed from the speech's word timings and fades over `SUB_FADE_S` on both sides, so two
+/// cues never overlap. The speaker's name rides above in small tracked capitals in that speaker's
+/// colour; the narrator has no label.
+namespace bloodshot.opera
+
+priv const SUB_FADE_S: f32 = 0.18
+priv const PAPER: ui.Color = ui.Color.srgb(244u8, 238u8, 226u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(176u8, 184u8, 200u8, 1.0)
+priv const AMBER: ui.Color = ui.Color.srgb(255u8, 190u8, 112u8, 1.0)
+
+priv fn speaker_ink(name: str) -> ui.Color {
+    if name == "IDRIS" { ui.Color.srgb(255u8, 196u8, 128u8, 1.0) }
+    else if name == "WREN" { ui.Color.srgb(140u8, 214u8, 255u8, 1.0) }
+    else if name == "PELL" { ui.Color.srgb(170u8, 232u8, 176u8, 1.0) }
+    else if name == "ORU" { ui.Color.srgb(226u8, 190u8, 255u8, 1.0) }
+    else if name == "ROOK" { ui.Color.srgb(255u8, 142u8, 128u8, 1.0) }
+    else if name == "CRADLE" { ui.Color.srgb(150u8, 240u8, 228u8, 1.0) }
+    else if name == "TAM" || name == "MOTH" { ui.Color.srgb(255u8, 226u8, 150u8, 1.0) }
+    else { DIM }
+}
+
+priv fn smooth(x: f32) -> f32 {
+    let u = ui.clamp01(x)
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// One centred line, on whole points.
+priv fn centred(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str, vw: f32, y: f32, style: bloodshot.TypeStyle) {
+    let x = std.f32.floor((vw - style.width(text)) * 0.5)
+    let yy = std.f32.floor(y)
+    stage.type_line(mut v, key, text, x, yy, style)
+}
+
+pub fn draw_subtitles(tl: Timeline, scene: u64, film_t: f32, vw: f32, vh: f32, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    let sc = tl.scenes[scene]
+    let size = std.f32.round(vh * 0.046)
+    let line_h = std.f32.round(size * 1.3)
+    let base_y = std.f32.round(vh * 0.865)
+    for i in sc.cue_first..sc.cue_end {
+        let cue = tl.cues[i]
+        if film_t < cue.start_s || film_t >= cue.end_s { continue }
+        let a = smooth((film_t - cue.start_s) / SUB_FADE_S) * smooth((cue.end_s - film_t) / SUB_FADE_S)
+        if a <= 0.004 { continue }
+        let narr = cue.speaker == "NARRATOR"
+        let body = bloodshot.TypeStyle.new(size, if narr { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }, PAPER)
+        let two = cue.row_b.len > 0
+        let top_y = if two { base_y - line_h } else { base_y }
+        // A soft scrim rises from the bottom edge under the words, so they read over a bright plate.
+        let clear = ui.Color.srgb(0u8, 0u8, 0u8, 0.0)
+        let dark = ui.Color.srgb(0u8, 0u8, 0u8, 0.62)
+        let y0 = std.f32.round(vh * 0.68)
+        stage.fill_quad_gradient(
+            ui.canvas.Pt.new(0.0, y0), ui.canvas.Pt.new(vw, y0), ui.canvas.Pt.new(vw, vh), ui.canvas.Pt.new(0.0, vh),
+            clear, clear, dark, dark, a,
+        )
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: a })
+        centred(mut stage, mut v, "sub_a", cue.row_a, vw, top_y, body)
+        if two { centred(mut stage, mut v, "sub_b", cue.row_b, vw, base_y, body) }
+        if !narr {
+            let tag = bloodshot.TypeStyle.new(std.f32.round(size * 0.52), ui.FACE_SEMIBOLD, speaker_ink(cue.speaker)).tracking(0.16)
+            centred(mut stage, mut v, "sub_who", cue.speaker, vw, top_y - std.f32.round(size * 0.82), tag)
+        }
+        stage.layer_end(v)
+    }
+}
+
+/// Fades in over `in_s` after `from`, holds, fades out over `out_s` before `to`.
+priv fn window(t: f32, from: f32, to: f32, in_s: f32, out_s: f32) -> f32 {
+    smooth((t - from) / in_s) * smooth((to - t) / out_s)
+}
+
+/// Title card, act cards and credits for the scene on screen.
+pub fn draw_cards(tl: Timeline, scene: u64, t: f32, vw: f32, vh: f32, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    let sc = tl.scenes[scene]
+    let len = sc.len_s.to_f32()
+    if sc.kind == "title" {
+        let a = window(t, 0.8, len - 0.6, 1.6, 1.4)
+        if a > 0.004 {
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: a })
+            centred(mut stage, mut v, "title", tl.title, vw, vh * 0.40, bloodshot.TypeStyle.new(std.f32.round(vh * 0.105), ui.FACE_SEMIBOLD, PAPER).tracking(0.14))
+            centred(mut stage, mut v, "title_sub", "a space opera in five acts", vw, vh * 0.555, bloodshot.TypeStyle.new(std.f32.round(vh * 0.034), ui.FACE_MEDIUM, AMBER).tracking(0.22))
+            stage.layer_end(v)
+        }
+        return
+    }
+    if sc.kind == "credits" {
+        let cards: [str; 3] = [tl.title.clone(), "Picture, voices and music were computed as you watched.", "Nothing was loaded. Written in Blood, played by Bloodshot."]
+        let each = (len - 1.5) / 3.0
+        for i in 0u64..3u64 {
+            let from = 0.6 + each * i.to_f32()
+            let a = window(t, from, from + each, 1.0, 1.0)
+            if a <= 0.004 { continue }
+            let big = i == 0u64
+            let style = if big { bloodshot.TypeStyle.new(std.f32.round(vh * 0.075), ui.FACE_SEMIBOLD, PAPER).tracking(0.14) }
+                else { bloodshot.TypeStyle.new(std.f32.round(vh * 0.04), ui.FACE_MEDIUM, PAPER).tracking(0.02) }
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: a })
+            centred(mut stage, mut v, "credit", cards[i], vw, vh * 0.46, style)
+            stage.layer_end(v)
+        }
+        return
+    }
+    // An act card over the first seconds of each act's first scene (the cold open keeps its silence).
+    let opens_act = scene > 0 && tl.scenes[scene - 1].act != sc.act || (scene == 2 && tl.scenes[1].kind == "title")
+    if opens_act && sc.act < tl.acts.len() && tl.acts[sc.act].len > 0 {
+        let a = window(t, 0.9, 5.6, 1.2, 1.2)
+        if a > 0.004 {
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: a * 0.92 })
+            centred(mut stage, mut v, "act", tl.acts[sc.act], vw, vh * 0.085, bloodshot.TypeStyle.new(std.f32.round(vh * 0.032), ui.FACE_SEMIBOLD, DIM).tracking(0.24))
+            stage.layer_end(v)
+        }
+    }
+}

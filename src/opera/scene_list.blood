@@ -1,0 +1,48 @@
+/// The scene list: which function draws each scene kind, and where each scene cuts inside itself.
+namespace bloodshot.opera
+
+/// Cut times inside a scene of `kind`, in scene seconds. Scene functions ask the same function, so
+/// the declared cuts (`Scene.cuts`) and the pictures agree.
+pub fn scene_cuts(kind: str, len: f32, cue: Cues) -> Cuts {
+    let c = Ctx { t: 0.0, len, u: 0.0, film_t: 0.0, shutter_s: 0.0, fade: 1.0, seed: 0u64, aspect: 1.0, cue }
+    if kind == "asha_fleet" { return Cuts.of([a14_cut(c)]) }
+    if kind == "the_run" { return Cuts.of([run_cut(c)]) }
+    if kind == "furnace" { return Cuts.of([furnace_cut(c)]) }
+    if kind == "the_rest" { return Cuts.of([rest_cut(c)]) }
+    if kind == "battle" { return Cuts.of([battle_break_at(c), battle_lock_at(c)]) }
+    if kind == "wait" { return Cuts.of([wait_cut(c)]) }
+    if kind == "first_words" { return Cuts.of([words_cut(c)]) }
+    if kind == "break_the_shell" { return Cuts.of([break_chase_at(c), break_wide_at(c)]) }
+    Cuts {}
+}
+
+/// Draws scene `kind`; `.None` when no scene function exists for it yet.
+pub fn draw_scene(k: Kit, kind: str, c: Ctx, mut s: bloodshot.Scene3D) -> Option<bloodshot.gpu.CinemaGrade> {
+    if kind == "recorder" { return .Some(recorder(k, c, mut s)) }
+    if kind == "linden" { return .Some(linden(k, c, mut s)) }
+    if kind == "asha_fleet" { return .Some(asha_fleet(k, c, mut s)) }
+    if kind == "the_line" { return .Some(the_line(k, c, mut s)) }
+    if kind == "cold_ring" { return .Some(cold_ring(k, c, mut s)) }
+    if kind == "eggshell" { return .Some(eggshell(k, c, mut s)) }
+    if kind == "cradle_wakes" { return .Some(cradle_wakes(k, c, mut s)) }
+    if kind == "dead_road" { return .Some(dead_road(k, c, mut s)) }
+    if kind == "sensor_fault" { return .Some(sensor_fault(k, c, mut s)) }
+    if kind == "break_the_shell" { return .Some(break_the_shell(k, c, mut s)) }
+    if kind == "nebula" { return .Some(nebula(k, c, mut s)) }
+    if kind == "first_words" { return .Some(first_words(k, c, mut s)) }
+    if kind == "naming" { return .Some(naming(k, c, mut s)) }
+    if kind == "rook_knew" { return .Some(rook_knew(k, c, mut s)) }
+    if kind == "two_fleets" { return .Some(two_fleets(k, c, mut s)) }
+    if kind == "battle" { return .Some(battle(k, c, mut s)) }
+    if kind == "wait" { return .Some(wait(k, c, mut s)) }
+    if kind == "breaking_lamps" { return .Some(breaking_lamps(k, c, mut s)) }
+    if kind == "one_thousand" { return .Some(one_thousand(k, c, mut s)) }
+    if kind == "nine_minutes" { return .Some(nine_minutes(k, c, mut s)) }
+    if kind == "lighting" { return .Some(lighting(k, c, mut s)) }
+    if kind == "the_run" { return .Some(the_run(k, c, mut s)) }
+    if kind == "furnace" { return .Some(furnace(k, c, mut s)) }
+    if kind == "feeding" { return .Some(feeding(k, c, mut s)) }
+    if kind == "the_rest" { return .Some(the_rest(k, c, mut s)) }
+    if kind == "the_dark_passes" { return .Some(the_dark_passes(k, c, mut s)) }
+    .None
+}

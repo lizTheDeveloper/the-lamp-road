@@ -1,0 +1,263 @@
+/// The Lamp Road. A space opera that plays live: picture, music and a spoken story, all computed
+/// as it runs from the script in `story.blood`.
+///
+///     ./target/opera --play                 real time, with sound (F full screen, Space pause, Esc quit)
+///     ./target/opera --render out.mp4       offline master
+///
+/// `OPERA_SCENES=<n>` keeps only the first `n` scenes (a short cut for iteration and the gates);
+/// `OPERA_ONLY=a3s2,a4s2` keeps only the scenes whose id starts with one of those;
+/// `OPERA_TEMPORAL=<n>` turns on temporal accumulation over `n` earlier exposures (for offline renders);
+/// `OPERA_DUMP=1` prints the laid-out timeline to stderr (`2` adds every subtitle cue); `OPERA_STEMS=<dir>` writes the score's
+/// stems as WAVs instead of running the film; `OPERA_CHECK_STREAM=1` checks that scenes made on
+/// their own match the offline mix.
+namespace bloodshot.opera
+
+pub struct Film {
+    pub tl: Timeline
+    pub props: Props
+    pub kit: Kit
+    /// Most earlier exposures temporal accumulation may use (0 = off; `OPERA_TEMPORAL`).
+    pub history: u32 = 0u32
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(f: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("opera", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let film_t = sample.t_ns.to_f64() * 1.0e-9
+            let i = f.tl.scene_at(film_t)
+            let sc = f.tl.scenes[i]
+            let t = (film_t - sc.start_s).to_f32()
+            let len = sc.len_s.to_f32()
+            let px_h = stage.output.height_px.to_u64()
+            let c = Ctx {
+                t, len, u: ui.clamp01(t / len), film_t: film_t.to_f32(), shutter_s: stage.shutter_s
+                fade: fade_at(f.tl, i, t), seed: sc.seed, aspect: sample.vw_pt / sample.vh_pt
+                tier: if px_h >= 900 { 0u32 } else if px_h >= 700 { 1u32 } else if px_h >= 520 { 2u32 } else { 3u32 }
+                frame: sample.frame, history: f.history, fps: stage.output.fps.to_u64().to_f32(), cue: Cues.of(f.tl, i)
+            }
+            let look = draw_kind(f.props, f.kit, sc.kind, c, mut stage.scene3d)
+            stage.set_cinema_grade(look)
+            // The dip through black, for what exposure cannot dim: flat ink (the zoom's lights, the
+            // Furnace's disk, the eggshell's broken faces) is drawn at its own level whatever the
+            // exposure, so without this veil those scenes cut in and out at full level. Under the type.
+            if c.fade < 0.999 {
+                let black = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+                stage.fill_quad_gradient(
+                    ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(sample.vw_pt, 0.0), ui.canvas.Pt.new(sample.vw_pt, sample.vh_pt), ui.canvas.Pt.new(0.0, sample.vh_pt),
+                    black, black, black, black, 1.0 - c.fade,
+                )
+            }
+            draw_cards(f.tl, i, t, sample.vw_pt, sample.vh_pt, mut stage, mut v)
+            draw_subtitles(f.tl, i, film_t.to_f32(), sample.vw_pt, sample.vh_pt, mut stage, mut v)
+        }
+    }
+}
+
+priv fn env_u64(name: str) -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(raw) {
+        return try { std.num.parse_u64(raw.trim())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+    }
+    0u64
+}
+
+/// `OPERA_ONLY=a3s2,a4s2` keeps only the scenes whose id starts with one of those (for stills and
+/// benches of one scene: its time then starts at 0).
+priv fn only_scenes(move s: Script) -> Script needs { std.sys.Env } {
+    let want = match std.sys.Env.var("OPERA_ONLY") { .Some(raw) => raw.clone(), .None => "" }
+    if want.trim().len == 0 { return s }
+    let scenes: Vec<ScriptScene> = []
+    for sc in s.scenes {
+        let keep = false
+        for w in want.split(",") { if w.trim().len > 0 && sc.id.starts_with(w.trim()) { keep = true } }
+        if keep { scenes.push(sc.clone()) }
+    }
+    if scenes.is_empty() { return s }
+    Script { title: s.title.clone(), acts: s.acts.clone(), scenes }
+}
+
+/// Which scene kinds the film holds, so the kit bakes only what will be drawn.
+priv fn needs_of(tl: Timeline) -> Vec<str> {
+    let out: Vec<str> = []
+    for sc in tl.scenes { out.push(sc.kind.clone()) }
+    out
+}
+
+/// The film. Its sound is made separately, from the same timeline (`core_sound.blood`).
+priv fn build(move tl: Timeline, live: bool) -> bloodshot.Scene<Film> needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let props = Props.bake(mut g)
+    let t0 = std.sys.Clock.now()
+    let kit = Kit.bake(mut g, needs_of(tl), live)?
+    if env_u64("OPERA_DUMP") != 0 { std.sys.Stdio.eprintln("opera: kit baked in ${bloodshot.measure.fmt_f((std.sys.Clock.now() - t0).to_f64() * 1.0e-6, 0u32)} ms") }
+    // Temporal accumulation is on unless `OPERA_TEMPORAL=0`; `OPERA_TEMPORAL=<n>` sets the history length.
+    let history: u32 = match std.sys.Env.var("OPERA_TEMPORAL") {
+        .Some(_) => std.num.min<u64>(env_u64("OPERA_TEMPORAL"), 12u64).to_u32()
+        .None => TEMPORAL_HISTORY
+    }
+    let dur = ns(tl.total_s)
+    let seq = bloodshot.Seq.new()
+    let cuts: Vec<u64> = []
+    for i in 0..tl.scenes.len() {
+        let at = ns(tl.scenes[i].start_s)
+        seq.seek(at)
+        let _ = seq.beat(tl.scenes[i].id)
+        if i > 0 { cuts.push(at) }
+        // Cuts inside the scene, in scene seconds.
+        let inner = scene_cuts(tl.scenes[i].kind, tl.scenes[i].len_s.to_f32(), Cues.of(tl, i))
+        for k in 0u64..inner.n.to_u64() { cuts.push(ns(tl.scenes[i].start_s + inner.at[k].to_f64())) }
+    }
+    seq.seek(dur)
+    bloodshot.Scene<Film> {
+        title: if tl.title.len > 0 { tl.title.clone() } else { "Opera" }, duration_ns: dur
+        rig: Film { tl: move tl, props, kit, history }, geometry: move g
+        spec: bloodshot.CanvasSpec { deep: true, ..bloodshot.CanvasSpec.hd1080p60() }
+        tl: seq.compile_timeline()?, audio: [], cuts: move cuts
+    }
+}
+
+/// `OPERA_STEMS=<dir>`: writes each scene's music stem (as it sits in the mix, without voices) to
+/// `<dir>/<nn>_<scene>.wav` and prints what each took to make. `OPERA_STEM_IDS=a1s2,a5s4` keeps
+/// only scenes whose id starts with one of those.
+priv fn write_stems(tl: Timeline, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bloodshot.Error } {
+    let only = match std.sys.Env.var("OPERA_STEM_IDS") { .Some(raw) => raw.clone(), .None => "" }
+    let all = std.sys.Clock.now()
+    for i in 0..tl.scenes.len() {
+        let id = tl.scenes[i].id.clone()
+        if only.len > 0 {
+            let keep = false
+            for want in only.split(",") { if want.trim().len > 0 && id.starts_with(want.trim()) { keep = true } }
+            if !keep { continue }
+        }
+        let t0 = std.sys.Clock.now()
+        let stem = music_stem(tl, i)
+        let ms = (std.sys.Clock.now() - t0).to_f64() * 1.0e-6
+        let peak: f32 = 0.0
+        let energy: f64 = 0.0
+        for v in stem {
+            if v.abs() > peak { peak = v.abs() }
+            energy += v.to_f64() * v.to_f64()
+        }
+        let secs = (stem.len() / 2).to_f64() / audio.SR_F64
+        let rms = 10.0 * std.f64.log10(std.num.max<f64>(1.0e-12, energy / std.num.max<u64>(1, stem.len()).to_f64()))
+        let nn = if i < 10 { "0$i" } else { "$i" }
+        std.sys.Stdio.eprintln(
+            "stem $nn $id: ${bloodshot.measure.fmt_f(secs, 1u32)} s made in ${bloodshot.measure.fmt_f(ms, 0u32)} ms, peak ${bloodshot.measure.fmt_f(peak.to_f64(), 3u32)}, rms ${bloodshot.measure.fmt_f(rms, 1u32)} dB"
+        )
+        bloodshot.write_wav_i16("$dir/${nn}_$id.wav", audio.Buffer { sample_rate: audio.SR, samples: move stem })?
+    }
+    std.sys.Stdio.eprintln("stems: ${bloodshot.measure.fmt_f((std.sys.Clock.now() - all).to_f64() * 1.0e-9, 1u32)} s in all")
+}
+
+/// `OPERA_CHECK_STREAM=1`: makes a few scenes the way the live player does after a seek (on their
+/// own, the tail of the scene before made for them) and compares each with its part of the
+/// offline mix. They must be the same samples.
+priv fn check_stream(tl: Timeline) -> u8 needs { std.sys.Stdio, std.tasks.Tasks } {
+    let whole = soundtrack(tl)
+    let bounds = scene_bounds(tl)
+    let tone = room_tone()
+    let bad: u64 = 0
+    let step = std.num.max<u64>(1, tl.scenes.len() / 5)
+    let i: u64 = 1
+    while i < tl.scenes.len() {
+        let mix = mix_scene(tl, i, music_tail(tl, i - 1), tone)
+        let from = bounds[i] * 2
+        let differ: u64 = 0
+        for k in 0..mix.samples.len() { if mix.samples[k] != whole.samples[from + k] { differ += 1 } }
+        std.sys.Stdio.eprintln("stream check: ${tl.scenes[i].id}: ${mix.samples.len() / 2} frames, $differ samples differ")
+        if differ > 0 || mix.samples.len() != (bounds[i + 1] - bounds[i]) * 2 { bad += 1 }
+        i += step
+    }
+    if bad == 0 { 0u8 } else { 1u8 }
+}
+
+/// Live: the film starts at once and its sound is made a scene at a time, ahead of the playhead,
+/// by a worker that the player asks through a mailbox.
+priv fn play_live(move tl: Timeline, opts: bloodshot.FilmCli, started: u64) -> u8 needs {
+    std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, bloodshot.Host
+} fails { bloodshot.Error } {
+    // `--no-audio` plays silent on the wall clock: no segments, so the worker is never asked.
+    let segments: Vec<u64> = if bloodshot.score_requested() { scene_bounds(tl) } else { [] }
+    let worker_tl = tl.clone()
+    let mail = std.sync.Shared.new_mutex(bloodshot.SoundMail {})
+    let result: Result<bloodshot.PlayReport, bloodshot.Error> = .Err(bloodshot.err(bloodshot.ErrorKind.Host, "--play did not run"))
+    let tiers: Vec<bloodshot.PlayTier> = []
+    scope {
+        let job = fork { sound_worker(worker_tl, mail) }
+        result = try {
+            // Ask for the first scenes' sound before the picture is baked, so it is made meanwhile.
+            let fps = bloodshot.CanvasSpec.hd1080p60().fps
+            let start_ns = match opts.from_at { .Some(s) => bloodshot.parse_time_ns(s, fps)?, .None => 0u64 }
+            let start_frame = audio.ns_to_frame(start_ns, audio.SR)
+            let early: Vec<u64> = []
+            for seg in 0..(if segments.len() > 1 { segments.len() - 1 } else { 0 }) {
+                if segments[seg + 1] > start_frame && early.len() < 3 { early.push(seg) }
+            }
+            std.sync.Shared.with_mutex(mail, |mut m| -> () {
+                for seg in early { m.asked.push(bloodshot.SoundAsk { seg, epoch: 0 }) }
+            })
+            let scene = build(move tl, true)?
+            // The ladder is free to pick any size because every layout here is a fraction of the canvas.
+            let top = scene.spec
+            // The two rungs under 540 are the "simpler" picture: scenes drop their volumes there.
+            let heights: Vec<u32> = [1080u32, 900u32, 720u32, 540u32, 432u32, 360u32]
+            if opts.size is .Some(sz) && sz.len > 0 { heights = [bloodshot.parse_size_px(sz)?.1.to_u64().to_u32()] }
+            tiers = bloodshot.PlaySpec.fluid_ladder(top, heights.view_of())
+            let from_ns = match opts.from_at { .Some(s) => bloodshot.parse_time_ns(s, top.fps)?, .None => 0u64 }
+            let to_ns: Option<u64> = match opts.to_at { .Some(s) => .Some(bloodshot.parse_time_ns(s, top.fps)?), .None => .None }
+            .Ok(bloodshot.play_scene_fed(scene, bloodshot.PlaySpec {
+                tiers: tiers.clone(), fullscreen: opts.fullscreen, from_ns, to_ns
+                pin_tier: opts.play_tier, stats: opts.play_stats, segments: segments.clone(), stream_rate: audio.SR
+                requested: early.clone()
+            }, mail)?)
+        } catch { e => .Err(e) }
+        std.sync.Shared.with_mutex(mail, |mut m| -> () { m.closed = true })
+        let _ = std.tasks.Task.join_ok(move job)
+    }
+    std.sync.Shared.release_mutex(move mail)
+    match move result {
+        .Ok(report) => {
+            std.sys.Stdio.eprintln(report.summary(tiers.view_of()))
+            if report.first_frame_at > started {
+                let frame_ms = (report.first_frame_at - started).to_f64() * 1.0e-6
+                let sound = if report.first_sound_at > started { "${bloodshot.measure.fmt_f((report.first_sound_at - started).to_f64() * 1.0e-6, 0u32)} ms" } else { "never" }
+                std.sys.Stdio.eprintln("play: first frame ${bloodshot.measure.fmt_f(frame_ms, 0u32)} ms after launch, first sound $sound, ${report.segments_written} sound segments made")
+            }
+            0u8
+        }
+        .Err(e) => fail e
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let started = std.sys.Clock.now()
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        let tl = Timeline.build(only_scenes(parse_script(STORY).head(env_u64("OPERA_SCENES"))))
+        if env_u64("OPERA_DUMP") != 0 { std.sys.Stdio.eprintln(tl.describe(env_u64("OPERA_DUMP") >= 2)) }
+        if std.sys.Env.var("OPERA_STEMS") is .Some(dir) {
+            write_stems(tl, dir)?
+            return 0u8
+        }
+        if env_u64("OPERA_CHECK_STREAM") != 0 { return check_stream(tl) }
+        if opts.play { return play_live(move tl, opts, started)? }
+        // The offline mix is written and let go before the film is built, so it is never held twice.
+        let scored = bloodshot.score_requested()
+        if scored { bloodshot.write_wav_i16("target/opera.wav", soundtrack(tl))? }
+        let scene = build(move tl, false)?
+        if scored { scene.audio = [bloodshot.AudioClip.single("target/opera.wav")] }
+        bloodshot.run_scene_cli(scene, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Opera: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        run(std.os.args())
+    }
+}

@@ -1,0 +1,317 @@
+/// a5s6 · nine minutes: one lit room, and then how far away that room is.
+///
+/// One pure pull back on a fixed axis, after `flagship/everything.blood`: the camera never moves
+/// or turns in the normalized frame; the frame's width in metres is the clock, and every level is
+/// drawn about the same centre (the window) at `unit / width`. Levels arrive from outside the
+/// frame or fade up from black, never in view at full strength.
+namespace bloodshot.opera
+
+/// The zoom's centre in the room's own metres: on the glass, at her raised hand.
+priv const NINE_CENTRE: bloodshot.V3 = bloodshot.V3 { x: 0.20, y: 1.60, z: -2.75 }
+/// Metres to one unit of the kit's Candle here.
+priv const NINE_SHIP_UNIT: f32 = 6.76
+
+priv fn dbox(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3) {
+    let h = size.mul(0.5)
+    m.push_box(c.sub(h), c.add(h), 1.0)
+}
+
+/// The bridge deckhouse that stands proud of the Candle's flank around the room (7 x 3 x 6 m,
+/// window toward -Z): shoulders, a visor over the glass, a skirt, and the fittings on them.
+priv fn deckhouse_mesh(dark: bool) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    if !dark {
+        // Shoulders round the room, stepping back to the hull.
+        dbox(mut m, v(0.0, 3.95, 1.25), v(9.8, 1.5, 5.0))
+        dbox(mut m, v(0.0, -0.95, 1.25), v(9.8, 1.5, 5.0))
+        dbox(mut m, v(4.3, 1.5, 1.25), v(1.2, 6.4, 5.0))
+        dbox(mut m, v(-4.3, 1.5, 1.25), v(1.2, 6.4, 5.0))
+        // A second, wider step.
+        dbox(mut m, v(0.0, 5.0, 2.6), v(13.0, 1.0, 3.2))
+        dbox(mut m, v(0.0, -2.0, 2.6), v(13.0, 1.0, 3.2))
+        dbox(mut m, v(6.0, 1.5, 2.6), v(1.0, 8.0, 3.2))
+        dbox(mut m, v(-6.0, 1.5, 2.6), v(1.0, 8.0, 3.2))
+        // Visor over the glass, cheeks beside it, the sill's skirt.
+        m.push_beveled_aabb(v(-3.95, 3.2, -3.9), v(3.95, 3.55, -2.9), 0.06, 2u64)
+        m.push_beveled_aabb(v(-3.95, -0.55, -3.45), v(3.95, -0.2, -2.9), 0.05, 2u64)
+        for side in 0u64..2u64 {
+            let sx: f32 = if side == 0u64 { -1.0 } else { 1.0 }
+            m.push_beveled_aabb(v(sx * 3.83 - 0.13, -0.2, -3.6), v(sx * 3.83 + 0.13, 3.2, -2.9), 0.04, 2u64)
+        }
+        return m
+    }
+    // Fittings: a handrail under the glass, ribs on the visor, vents in the skirt, panel straps
+    // on the shoulders, two masts and a dish.
+    m.push_tube(v(-3.6, 0.35, -3.42), v(3.6, 0.35, -3.42), bloodshot.TubeOptions { r0: 0.03, r1: 0.03, segments: 8u64, cap: true })
+    for i in 0u64..9u64 {
+        let x = -3.6 + 0.9 * i.to_f32()
+        m.push_tube(v(x, -0.2, -3.42), v(x, 0.35, -3.42), bloodshot.TubeOptions { r0: 0.025, r1: 0.025, segments: 6u64, cap: true })
+        dbox(mut m, v(x + 0.45, 3.58, -3.4), v(0.10, 0.08, 0.9))
+    }
+    for i in 0u64..22u64 {
+        dbox(mut m, v(-3.15 + 0.30 * i.to_f32(), -0.38, -3.47), v(0.16, 0.20, 0.05))
+    }
+    for i in 0u64..14u64 {
+        let x = -4.55 + 0.70 * i.to_f32()
+        dbox(mut m, v(x, 4.3, -1.27), v(0.08, 0.7, 0.06))
+        dbox(mut m, v(x, -1.3, -1.27), v(0.08, 0.7, 0.06))
+        dbox(mut m, v(-6.2 + 0.95 * i.to_f32(), 5.0, 0.98), v(0.5, 0.6, 0.06))
+        dbox(mut m, v(-6.2 + 0.95 * i.to_f32(), -2.0, 0.98), v(0.5, 0.6, 0.06))
+    }
+    for i in 0u64..9u64 {
+        let y = -1.4 + 0.75 * i.to_f32()
+        dbox(mut m, v(4.3, y, -1.27), v(0.8, 0.07, 0.06))
+        dbox(mut m, v(-4.3, y, -1.27), v(0.8, 0.07, 0.06))
+        dbox(mut m, v(6.0, y - 0.6, 0.98), v(0.6, 0.35, 0.06))
+        dbox(mut m, v(-6.0, y - 0.6, 0.98), v(0.6, 0.35, 0.06))
+    }
+    m.push_tube(v(-2.6, 3.55, -3.3), v(-2.6, 5.9, -3.5), bloodshot.TubeOptions { r0: 0.05, r1: 0.02, segments: 8u64, cap: true })
+    m.push_tube(v(-2.2, 3.55, -3.3), v(-2.2, 4.7, -3.4), bloodshot.TubeOptions { r0: 0.04, r1: 0.02, segments: 8u64, cap: true })
+    m.push_tube(v(2.9, 3.55, -3.2), v(2.9, 4.1, -3.2), bloodshot.TubeOptions { r0: 0.06, r1: 0.06, segments: 8u64, cap: true })
+    m.push_tube(v(2.9, 4.1, -3.2), v(2.9, 4.25, -3.5), bloodshot.TubeOptions { r0: 0.05, r1: 0.42, segments: 16u64, cap: true })
+    dbox(mut m, v(1.2, 3.75, -3.0), v(1.1, 0.4, 0.7))
+    dbox(mut m, v(-0.6, 3.68, -3.1), v(0.5, 0.26, 0.5))
+    m
+}
+
+priv fn lattice_node(seed: u64, i: i64, j: i64) -> bloodshot.V3 {
+    let pitch: f32 = 4.6
+    let id = ((i + 64) * 256 + (j + 64)).to_u64()
+    let x = pitch * (i.to_f32() + 0.5 * j.to_f32()) + 1.25 * zs(seed, id, 0u64)
+    let y = pitch * 0.866 * j.to_f32() + 1.25 * zs(seed, id, 1u64)
+    v(x, y, -0.0042 * (x * x + y * y) - 1.4 * zr(seed, id, 2u64))
+}
+
+/// One level of the gold lattice: a net of struts between jittered nodes on a three-way grid,
+/// radius 60 with a hole of 1.2 at the centre, lying behind the plane z = 0 and dished away.
+priv fn lattice_mesh(seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let knot = bloodshot.Mesh3D.icosphere(1.0, 1u32)
+    let n = 30i64
+    for j in (0 - n)..n {
+        for i in (0 - n)..n {
+            let p = lattice_node(seed, i, j)
+            let r = std.f32.sqrt(p.x * p.x + p.y * p.y)
+            if r > 60.0 || r < 1.2 { continue }
+            let id = ((i + 64) * 256 + (j + 64)).to_u64()
+            let fat = 0.045 + 0.05 * zr(seed, id, 3u64) * zr(seed, id, 4u64)
+            m.push_mesh(knot, bloodshot.Transform3D.at(p).scaled(fat * 1.5, fat * 1.5, fat * 1.5))
+            let ends: [bloodshot.V3; 3] = [lattice_node(seed, i + 1, j), lattice_node(seed, i, j + 1), lattice_node(seed, i - 1, j + 1)]
+            let odds: [f32; 3] = [0.86, 0.80, 0.42]
+            for q in 0u64..3u64 {
+                let e = ends[q]
+                let re = std.f32.sqrt(e.x * e.x + e.y * e.y)
+                if re > 60.0 || re < 1.2 || zr(seed, id, 5u64 + q) > odds[q] { continue }
+                m.push_tube(p, e, bloodshot.TubeOptions { r0: fat * 0.5, r1: fat * 0.4, segments: 5u64, cap: false })
+                // A finer strut across the cell, for the look of something grown.
+                if zr(seed, id, 9u64 + q) < 0.45 {
+                    let mid = p.add(e).mul(0.5)
+                    let o = ends[(q + 1u64) % 3u64]
+                    m.push_tube(mid, mid.add(o.sub(mid).mul(0.5)), bloodshot.TubeOptions { r0: fat * 0.22, r1: fat * 0.15, segments: 4u64, cap: false })
+                }
+            }
+        }
+    }
+    m
+}
+
+/// When the pull back begins ("I was small then"), and when it has reached everything.
+priv fn nine_start(c: Ctx) -> f32 { c.line(1, 14.0) + 1.2 }
+priv fn nine_end(c: Ctx) -> f32 { c.line(8, c.len - 14.0) - 1.0 }
+/// When the pull back has the whole Furnace and both wings in frame and slows to look at them.
+/// Until then they are held nearly dark: gold leaf and fire crossing the frame at speed flicker.
+priv fn nine_behold(c: Ctx) -> f32 { nine_start(c) + 0.405 * (nine_end(c) - nine_start(c)) }
+
+/// log10 of the frame width in metres: the room, the ship in her nest, the lattice, the wings
+/// round the Furnace, the road, the galaxy, everything. It holds on the room (a breath of drift),
+/// then never stops.
+priv fn nine_z(c: Ctx, t: f32) -> f32 {
+    let t0 = nine_start(c)
+    if t < t0 { return 0.50 + 0.035 * span(0.0, t0, t) }
+    let u = span(t0, nine_end(c), t)
+    let ks: [f32; 14] = [0.0, 0.085, 0.16, 0.215, 0.315, 0.350, 0.405, 0.525, 0.60, 0.675, 0.775, 0.83, 0.92, 1.0]
+    let zs: [f32; 14] = [0.535, 1.55, 2.35, 3.0, 10.3, 11.3, 13.25, 13.75, 17.9, 18.45, 21.2, 21.6, 24.4, 26.9]
+    for i in 0u64..13u64 {
+        if u < ks[i + 1u64] {
+            let w = (u - ks[i]) / (ks[i + 1u64] - ks[i])
+            // The first leg leaves from rest; every other leg keeps moving through its ends.
+            let e = if i == 0u64 { 0.35 * w + 0.65 * depart(w) } else { 0.62 * w + 0.38 * glide(w) }
+            return zs[i] + (zs[i + 1u64] - zs[i]) * e
+        }
+    }
+    zs[13]
+}
+
+/// The room's metres into the zoom's frame at draw scale `k`: the window faces the camera (+Z).
+priv fn nine_room(k: f32) -> bloodshot.Transform3D {
+    let o = NINE_CENTRE
+    bloodshot.Transform3D { x: v(-k, 0.0, 0.0), y: v(0.0, k, 0.0), z: v(0.0, 0.0, -k), origin: v(o.x * k, -o.y * k, o.z * k) }
+}
+
+/// The Furnace's own frame (lengths in shadow radii) into the zoom's frame: the ship hangs over
+/// the inner fire at the rim of the black, and the camera looks down on her from above the disk,
+/// on a line that clears the black, its arcs and both wings however far it pulls back. The black
+/// comes into frame from the upper left.
+priv fn nine_furnace_axes() -> [bloodshot.V3; 4] {
+    let ship = v(-1.25, 0.16, 1.15)
+    let cf = v(0.122, 0.82, -0.556).unit()
+    let fc = ship.mul(-1.0)
+    let lat = fc.sub(cf.mul(fc.dot(cf))).unit()
+    let em = cf.cross(lat)
+    let a = v(-0.80, 0.60, 0.0)
+    let b = v(-0.60, -0.80, 0.0)
+    let zw = v(0.0, 0.0, 1.0)
+    let x = a.mul(lat.x).add(b.mul(em.x)).add(zw.mul(cf.x))
+    let y = a.mul(lat.y).add(b.mul(em.y)).add(zw.mul(cf.y))
+    let z = a.mul(lat.z).add(b.mul(em.z)).add(zw.mul(cf.z))
+    [x, y, z, x.mul(fc.x).add(y.mul(fc.y)).add(z.mul(fc.z))]
+}
+
+/// a5s6 · a woman standing still in a lit room, and then how far away that room is, and that the light is still on.
+pub fn nine_minutes(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let z = nine_z(c, c.t)
+    let lens = zoom_cam(0.0, 0.0, 0.0)
+    let sky = ramp(14.2, 15.6, z) * (1.0 - ramp(17.2, 19.0, z))
+    c.expose(mut s, lens, lens, c.trace(k.sky(SKY_VOID, 3.4, 0.8 * sky), Budget { bounces: if c.tier >= 2u32 { 2u32 } else { 3u32 } }))
+    let gold = v(1.0, 0.66, 0.24)
+    // ── The room, through its window: one silhouette at the glass, a hand half raised, dust hanging in the gold.
+    let km = zoom_scale(0.0, z)
+    if km >= 2.0e-4 {
+        let room = nine_room(km)
+        // Past a few hundred metres the window is a point of light; the figure and the dust are long gone.
+        if z < 2.9 {
+            bloodshot.opera_kit.draw_bridge(mut s, c.t, k.rooms, bloodshot.opera_kit.BridgeParams { place: room, dress: 1u32, consoles: 0.55, figures: [
+                bloodshot.opera_kit.Figure { x: 0.35, z: -2.35, pose: 2u32 }, bloodshot.opera_kit.Figure {}, bloodshot.opera_kit.Figure {}, bloodshot.opera_kit.Figure {}
+            ] })
+        }
+        if z < 1.75 {
+            // Dust hangs in the air and does not fall.
+            let r = drawable(0.0042 * km)
+            if r > 0.0 {
+                for i in 0u64..150u64 {
+                    let p = v(3.2 * bloodshot.opera_kit.sgn(91u64, i, 0u64), 0.25 + 2.6 * bloodshot.opera_kit.rnd(91u64, i, 1u64), -2.9 + 4.6 * bloodshot.opera_kit.rnd(91u64, i, 2u64) * bloodshot.opera_kit.rnd(91u64, i, 4u64))
+                    let lv = 0.5 + 2.2 * bloodshot.opera_kit.rnd(91u64, i, 3u64) * bloodshot.opera_kit.rnd(91u64, i, 5u64)
+                    s.instance(k.ball, bloodshot.Transform3D.at(room.point(p)).scaled(r, r, r), ink(gold.mul(lv)))
+                }
+            }
+            // A low warm lamp at the back of the room, so the far wall glows behind her.
+            s.point_light(k.card, bloodshot.PointLight3D { position: room.point(v(0.9, 1.25, 0.9)), intensity: v(1.0, 0.60, 0.24).mul(7.0 * km * km), softening2: 0.05 * km * km, radius: 0.10 * km })
+            s.point_light(k.card, bloodshot.PointLight3D { position: room.point(v(-2.2, 2.2, 1.6)), intensity: v(1.0, 0.66, 0.30).mul(2.5 * km * km), softening2: 0.05 * km * km, radius: 0.10 * km })
+        }
+        // The deckhouse the room sits in, on the Candle's flank.
+        let paint = bloodshot.Material3D { albedo: v(0.50, 0.46, 0.38), roughness: 0.48, weather: bloodshot.Weathering { mottle: 0.35, roughness_breakup: 0.3, scale: 0.6 / km } }
+        s.instance(k.zoom.deck_paint, room, paint)
+        s.instance(k.zoom.deck_dark, room, bloodshot.Material3D { albedo: v(0.20, 0.20, 0.21), roughness: 0.45, metallic: 0.6 })
+        // Two small running lights on the visor.
+        let rl = drawable(0.05 * km)
+        if rl > 0.0 {
+            s.instance(k.ball, bloodshot.Transform3D.at(room.point(v(-3.7, 3.72, -3.6))).scaled(rl, rl, rl), ink(v(1.0, 0.52, 0.18).mul(5.0)))
+            s.instance(k.ball, bloodshot.Transform3D.at(room.point(v(3.7, 3.72, -3.6))).scaled(rl, rl, rl), ink(v(1.0, 0.52, 0.18).mul(5.0)))
+        }
+    }
+    // The gold beyond the window is the Furnace's fire off the wings: one warm key from behind the camera.
+    if z < 5.0 {
+        s.directional(k.card, v(0.80, -0.42, -0.42).unit(), 2.5, v(6.0, 3.1, 1.0).mul(1.0 - ramp(4.0, 5.0, z)))
+        s.directional(k.card, v(-0.5, 0.4, -0.75).unit(), 6.0, v(0.35, 0.17, 0.07).mul(1.0 - ramp(4.0, 5.0, z)))
+    }
+    // ── The whole ship, broadside, resting in a nest of golden scales.
+    let ks = zoom_scale(0.0, z) * NINE_SHIP_UNIT
+    let u = NINE_SHIP_UNIT
+    // Candle +X is the flank the deckhouse stands on (the room's -Z); her nose points screen right.
+    let ship_local = bloodshot.Transform3D { x: v(0.0, 0.0, -u), y: v(0.0, u, 0.0), z: v(u, 0.0, 0.0), origin: v(1.5 * u, 1.5, 11.7) }
+    let room1 = nine_room(zoom_scale(0.0, z))
+    if ks >= 2.0e-4 && z < 3.9 {
+        bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams {
+            place: bloodshot.Transform3D { x: room1.vector(ship_local.x), y: room1.vector(ship_local.y), z: room1.vector(ship_local.z), origin: room1.point(ship_local.origin) }
+            halo: 0.0, engine: 0.0, lamp: 1.0 - ramp(3.0, 3.85, z), windows: 1.3 * (1.0 - ramp(2.6, 3.0, z)), running: 1.0 - ramp(2.6, 3.0, z), detail: z < 3.0
+        })
+    }
+    // The nest: a bowl of gold scales behind and around her, each the size of a house; it is the
+    // finest feathering of the wings.
+    let kn = zoom_scale(0.0, z)
+    if z < 4.25 && kn * 9.0 >= 2.0e-4 {
+        // Far off, the scales are too small to hold a highlight still: they settle into plain dull gold, the colour of the wall behind.
+        let far = ramp(2.7, 3.5, z)
+        let flat = v(0.50, 0.21, 0.035).mul(0.85)
+        let leaf = if far > 0.0 { bloodshot.Material3D { print_color: vmix(v(1.05, 0.44, 0.045).mul(0.5), flat, far), print_mix: 0.5 + 0.5 * far, ..bloodshot.opera_kit.dark_gold(k.dark, 1.0) } } else { bloodshot.opera_kit.dark_gold(k.dark, 1.0) }
+        let dim = if far > 0.0 { bloodshot.Material3D { print_color: vmix(v(1.05, 0.44, 0.045).mul(0.275), flat.mul(0.8), far), print_mix: 0.5 + 0.5 * far, ..bloodshot.opera_kit.dark_gold(k.dark, 0.55) } } else { bloodshot.opera_kit.dark_gold(k.dark, 0.55) }
+        let centre = room1.point(v(3.0, 1.5, 11.7))
+        let n: u64 = if c.tier >= 2u32 { 420u64 } else { 640u64 }
+        for i in 0u64..n {
+            let f = (i.to_f32() + 0.5) / n.to_f32()
+            let a = 2.3999632 * i.to_f32()
+            let r = 16.0 + 330.0 * std.f32.pow(f, 0.72)
+            let dir = v(std.f32.cos(a), std.f32.sin(a), 0.0)
+            // A dish: close behind her at the middle, curling toward us at the rim.
+            let depth = -26.0 - 0.07 * r + 0.00055 * r * r + 9.0 * bloodshot.opera_kit.sgn(93u64, i, 0u64)
+            let at = centre.add(dir.mul(r * kn)).add(v(0.0, 0.0, depth * kn))
+            let size = kn * (11.0 + 0.085 * r) * (0.8 + 0.5 * bloodshot.opera_kit.rnd(93u64, i, 1u64))
+            let nz = v(-0.35 * dir.x, -0.35 * dir.y, 1.0).unit()
+            let yv0 = dir.sub(nz.mul(dir.dot(nz))).unit()
+            let xv = yv0.cross(nz)
+            s.instance(k.dark.tile, bloodshot.Transform3D { x: xv.mul(size), y: yv0.mul(size), z: nz.mul(size), origin: at }
+                .rotated_about(nz, 0.5 * bloodshot.opera_kit.sgn(93u64, i, 2u64)).rotated_about(xv, 0.25 * bloodshot.opera_kit.sgn(93u64, i, 3u64)),
+                if i % 3u64 == 0u64 { dim.clone() } else { leaf.clone() })
+        }
+    }
+    // ── Gold all the way out: the lattice the wings have grown into, net inside net.
+    let glow_far = 1.0 - ramp(9.8, 10.9, z)
+    for i in 0u64..8u64 {
+        let lg = 2.05 + 1.3 * i.to_f32()
+        let d = z - lg
+        let f = ramp(0.12, 0.55, d) * (1.0 - ramp(1.45, 1.9, d))
+        if f > 0.003 {
+            let kk = ZOOM_FRAME * std.f32.pow(10.0, -d)
+            s.instance(k.zoom.lattice, bloodshot.Transform3D {}.rotated_about(v(0.0, 0.0, 1.0), 1.1 * i.to_f32() + 0.3).scaled(kk, kk, kk), ink(v(1.0, 0.43, 0.09).mul(0.62 * f)))
+        }
+    }
+    // A wall of dull gold far behind it all: the body of the wing, too deep to resolve.
+    let wall = ramp(1.2, 2.6, z) * glow_far
+    if wall > 0.003 {
+        s.instance(k.ball, bloodshot.Transform3D.at(v(0.0, 0.0, -90.0)).scaled(84.0, 84.0, 84.0), bloodshot.Material3D {
+            albedo: v(1.0, 1.0, 1.0), roughness: 1.0, specular_weight: 0.0, print_color: v(0.50, 0.21, 0.035).mul(wall), print_mix: 1.0, albedo_map: k.star.surface, uv_scale: 3.0
+        })
+    }
+    // ── The wings around the Furnace, wider than a solar system; the ship held at the very rim of the black.
+    let kf = zoom_scale(12.0, z)
+    if z > 9.3 && z < 15.4 && kf >= 1.0e-4 {
+        let ax = nine_furnace_axes()
+        let f = ramp(9.5, 10.7, z) * (1.0 - ramp(13.9, 14.9, z))
+        let fc = ax[3].mul(kf)
+        let lit = ramp(nine_behold(c) - 0.3, nine_behold(c) + 3.6, c.t)
+        bloodshot.opera_kit.draw_furnace(mut s, c.t, k.furnace, bloodshot.opera_kit.FurnaceParams {
+            place: bloodshot.Transform3D { x: ax[0].mul(kf), y: ax[1].mul(kf), z: ax[2].mul(kf), origin: fc }, eye: lens.eye, brightness: (0.012 + 0.74 * lit) * f, light: if c.tier >= 2u32 { 0.0 } else { 0.7 * f * lit }
+        })
+        bloodshot.opera_kit.draw_dark_wings(mut s, c.t, k.dark, bloodshot.opera_kit.DarkWings {
+            center: fc, normal: ax[1], front: ax[2], radius: 2.4 * kf, span: 13.0 * kf, open: 1.0, gold: 1.0, glow: (0.06 + 0.94 * lit) * (1.0 - ramp(13.9, 14.9, z)), tiles: if c.tier >= 2u32 { 1600u32 } else { 3400u32 }
+        })
+    }
+    // ── The road, lit again from end to end: a thousand steady lamps.
+    let kr = zoom_scale(14.3, z)
+    // The lamps come up once they are small and slow in the frame: big lamps streaming past the lens would flicker.
+    if z > 15.7 && kr >= 1.0e-4 {
+        let place = bloodshot.Transform3D.look_at(v(0.0, 0.0, 0.0), v(-0.80, 0.42, -0.30), v(0.0, 1.0, 0.0)).scaled(kr, kr, kr)
+        bloodshot.opera_kit.draw_lamp_road(mut s, c.t, k.road, bloodshot.opera_kit.LampRoadParams {
+            place, eye: lens.eye, brightness: (0.5 * ramp(15.7, 16.9, z) + 0.5 * ramp(17.2, 17.9, z)) * (1.0 - ramp(18.3, 18.58, z)), halo_count: 0u32, fov_y_deg: 59.0, pixels_y: road_pixels(c)
+        })
+    }
+    // ── The galaxy, every star shining; the cluster; the web; everything. Then black.
+    let out = 1.0 - ramp(nine_end(c) - 5.0, nine_end(c), c.t)
+    // Each level comes up only once its stars have shrunk to points: large bright discs crossing
+    // the frame at this speed read as flicker.
+    for i in 0u64..ZOOM_MAIN {
+        let l = k.zoom.levels[i]
+        let d = z - l.lg_unit
+        let own: f32 = if i < 4u64 { 1.0 } else if i < 7u64 { 0.35 } else { 0.7 }
+        let f = own * ramp(1.5, 2.6, d) * (1.0 - ramp(3.3, 3.9, d)) * out * ramp(13.7, 14.5, z)
+        if f > 0.003 {
+            let kk = ZOOM_FRAME * std.f32.pow(10.0, -d)
+            s.instance(l.mesh, bloodshot.Transform3D {}.rotated_about(v(0.0, 1.0, 0.0), l.twist * z + i.to_f32()).rotated_about(v(1.0, 0.0, 0.0), 0.35 * std.f32.sin(i.to_f32() * 1.9)).scaled(kk, kk, kk), ink(l.tint.mul(f)))
+        }
+    }
+    // In the last seconds, in the black, one amber light swells and fades.
+    let last = ramp(nine_end(c) - 1.0, nine_end(c) + 3.0, c.t)
+    let r = 0.006 + 0.003 * last
+    s.instance(k.ball, bloodshot.Transform3D {}.scaled(r, r, r), ink(v(1.0, 0.50, 0.10).mul(last * (0.6 + 16.0 * bloodshot.opera_kit.recorder_pulse(c.t)))))
+    look(0.02 * last, 1.0 + 0.6 * last)
+}

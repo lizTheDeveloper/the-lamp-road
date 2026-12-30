@@ -1,0 +1,183 @@
+/// Opera kit · the dead lantern road.
+///
+/// A dead-straight line of colossal lanterns along local +Z: each a frosted globe in a cage
+/// of ribs and hoops, hung in a four-pillar frame with a crown above and a long spike below
+/// (about 7 units tall, 3.5 wide). The nearest dozen are full detail (two instances each),
+/// the next ninety a thickened single-mesh LOD, and the whole line also exists as baked
+/// chunks of 100 simple lanterns that hide inside the detailed ones. One lantern can still
+/// glow; a pale blue light can sweep along the line.
+namespace bloodshot.opera_kit
+
+priv const LN_CHUNK: u64 = 100u64
+priv const LN_CHUNKS: u64 = 10u64
+
+priv fn ln_pillar_point(a: f32, u: f32, bulge: f32) -> bloodshot.V3 {
+    // From the crown rim (u = 0) out around the globe to the foot (u = 1).
+    let y = 1.62 - 3.22 * u
+    let r = 0.72 + (bulge - 0.72) * std.f32.sin(u * PI)
+    v(r * std.f32.cos(a), y, r * std.f32.sin(a))
+}
+
+/// The metalwork. `thick` scales every strut radius; `detail` 0 = hero, 1 = mid LOD.
+priv fn ln_frame_mesh(thick: f32, detail: u64) -> bloodshot.Mesh3D {
+    let hero = detail == 0u64
+    let lsegs: u32 = if hero { 32u32 } else { 10u32 }
+    let m = bloodshot.Mesh3D.lathe_profile([
+        bloodshot.profile3d(0.0, 2.75), bloodshot.profile3d(0.10, 2.62), bloodshot.profile3d(0.16, 2.2), bloodshot.profile3d(0.52, 1.96)
+        bloodshot.profile3d(0.78, 1.66), bloodshot.profile3d(0.80, 1.58), bloodshot.profile3d(0.5, 1.5), bloodshot.profile3d(0.34, 1.36), bloodshot.profile3d(0.0, 1.36)
+    ], bloodshot.LatheOptions { segments: lsegs, crease_deg: 28.0 })
+    let foot = bloodshot.Mesh3D.lathe_profile([
+        bloodshot.profile3d(0.0, -1.36), bloodshot.profile3d(0.36, -1.38), bloodshot.profile3d(0.62, -1.56), bloodshot.profile3d(0.64, -1.64)
+        bloodshot.profile3d(0.30, -1.95), bloodshot.profile3d(0.13, -2.3), bloodshot.profile3d(0.07, -3.5), bloodshot.profile3d(0.0, -4.0)
+    ], bloodshot.LatheOptions { segments: lsegs, crease_deg: 28.0 })
+    m.push_mesh(foot, bloodshot.Transform3D {})
+    let sides: u64 = if hero { 6u64 } else { 3u64 }
+    let o = v(0.0, 0.0, 0.0)
+    // Cage: meridian ribs and latitude hoops hugging the globe.
+    let ribs: u64 = if hero { 12u64 } else { 6u64 }
+    let hsegs: u64 = if hero { 28u64 } else { 10u64 }
+    for i in 0u64..(ribs / 2u64) {
+        let a = PI * i.to_f32() / (ribs / 2u64).to_f32()
+        wl_hoop(mut m, o, v(std.f32.cos(a), 0.0, std.f32.sin(a)), v(0.0, 1.0, 0.0), 1.34, hsegs, 0.028 * thick, sides)
+    }
+    let lats: [f32; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0]
+    for i in 0u64..5u64 {
+        if hero || i % 2u64 == 0u64 {
+            let la = lats[i]
+            wl_hoop(mut m, v(0.0, 1.34 * std.f32.sin(la), 0.0), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0), 1.34 * std.f32.cos(la), hsegs, 0.028 * thick, sides)
+        }
+    }
+    // Frame: four pillars bowed out around the globe, tied by two hoops, braced with crosses.
+    let psegs: u64 = if hero { 12u64 } else { 5u64 }
+    for p in 0u64..4u64 {
+        let a = TAU * p.to_f32() / 4.0 + 0.785
+        for q in 0u64..psegs {
+            let u0 = q.to_f32() / psegs.to_f32()
+            let u1 = (q + 1u64).to_f32() / psegs.to_f32()
+            wl_tube(mut m, ln_pillar_point(a, u0, 1.78), ln_pillar_point(a, u1, 1.78), 0.055 * thick, sides)
+        }
+        if hero {
+            let b = a + TAU / 4.0
+            for q in 0u64..4u64 {
+                let u0 = 0.18 + 0.16 * q.to_f32()
+                let u1 = u0 + 0.16
+                wl_tube(mut m, ln_pillar_point(a, u0, 1.78), ln_pillar_point(b, u1, 1.78), 0.022, 4u64)
+                wl_tube(mut m, ln_pillar_point(b, u0, 1.78), ln_pillar_point(a, u1, 1.78), 0.022, 4u64)
+            }
+        }
+    }
+    let tie = ln_pillar_point(0.0, 0.38, 1.78)
+    let tr = std.f32.sqrt(tie.x * tie.x + tie.z * tie.z)
+    wl_hoop(mut m, v(0.0, tie.y, 0.0), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0), tr, hsegs, 0.04 * thick, sides)
+    wl_hoop(mut m, v(0.0, -tie.y + 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0), tr, hsegs, 0.04 * thick, sides)
+    // The ring it once hung from.
+    wl_hoop(mut m, v(0.0, 3.05, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), 0.34, if hero { 16u64 } else { 8u64 }, 0.05 * thick, sides)
+    m
+}
+
+priv fn ln_simple_lantern(mut m: bloodshot.Mesh3D, c: bloodshot.V3) {
+    let ball = uv_sphere(10u64, 6u64, false)
+    m.push_mesh(ball, bloodshot.Transform3D.at(c).scaled(1.14, 1.14, 1.14))
+    m.push_box(c.add(v(-0.3, 1.38, -0.3)), c.add(v(0.3, 1.95, 0.3)), 1.0)
+    m.push_box(c.add(v(-0.06, 1.9, -0.06)), c.add(v(0.06, 2.6, 0.06)), 1.0)
+    m.push_box(c.add(v(-0.28, -1.9, -0.28)), c.add(v(0.28, -1.38, 0.28)), 1.0)
+    m.push_box(c.add(v(-0.05, -3.8, -0.05)), c.add(v(0.05, -1.9, 0.05)), 1.0)
+}
+
+/// The built road.
+@derive(Copy)
+pub struct Lanterns {
+    pub frame: bloodshot.MeshId
+    pub globe: bloodshot.MeshId
+    pub mid: bloodshot.MeshId
+    pub far: [bloodshot.MeshId; 10]
+    pub box: bloodshot.MeshId
+    pub halo: bloodshot.VolId
+    pub card: bloodshot.MeshId
+    /// Distance between lanterns along +Z.
+    pub spacing: f32
+}
+
+/// Build the road once: 1,000 lanterns `spacing` units apart (9 leaves two lantern-widths of sky between them).
+pub fn build_lanterns(mut g: bloodshot.Geometry3D, spacing: f32) -> Lanterns fails { bloodshot.Error } {
+    let mid = ln_frame_mesh(2.2, 1u64)
+    mid.push_mesh(uv_sphere(20u64, 10u64, false), bloodshot.Transform3D {}.scaled(1.2, 1.2, 1.2))
+    let first = bloodshot.MeshId { index: 0u32 }
+    let far = [first; 10]
+    for c in 0u64..LN_CHUNKS {
+        let m = bloodshot.Mesh3D {}
+        for i in 0u64..LN_CHUNK { ln_simple_lantern(mut m, v(0.0, 0.0, spacing * (c * LN_CHUNK + i).to_f32())) }
+        far[c] = g.add(m)
+    }
+    Lanterns {
+        frame: g.add(ln_frame_mesh(1.0, 0u64)), globe: g.add(uv_sphere(48u64, 24u64, false)), mid: g.add(mid), far
+        box: g.add(wl_volume_box()), halo: wl_halo_volume(mut g, 1.5)?, card: g.add(bloodshot.Mesh3D.panel()), spacing
+    }
+}
+
+/// Per-frame state of the lantern road.
+pub struct LanternsParams {
+    /// Where lantern 0 sits and which way the road runs (local +Z); uniform scale allowed.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Camera position in world space: picks which lanterns get full detail.
+    pub eye: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The one lantern that still glows, and how strongly (0 = dead, 1 = a faint warm coal). Fade it; never flicker it.
+    pub ember_index: u32 = 60u32
+    pub ember: f32 = 0.0
+    pub ember_color: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.62, z: 0.28 }
+    /// Cradle's light finding the road: position of a pale blue light along the line, in lanterns. Negative = off.
+    pub sweep: f32 = -1.0
+    pub sweep_color: bloodshot.V3 = bloodshot.V3 { x: 0.50, y: 0.76, z: 1.0 }
+    pub sweep_power: f32 = 1.0
+    /// A steady light as irradiance travelling along `key_dir` (no visible disc), so the frost reads. Zero = off.
+    pub key: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub key_dir: bloodshot.V3 = bloodshot.V3 { x: 0.7, y: -0.5, z: 0.5 }
+}
+
+/// Draw the road: 10 far chunks, up to 90 mid lanterns and 12 hero lanterns near `eye`,
+/// the ember lantern's glow and the sweeping light. At most about 130 instances.
+pub fn draw_lanterns(mut s: bloodshot.Scene3D, t: f32, e: Lanterns, o: LanternsParams) {
+    let _ = t
+    let k = wl_scale(o.place)
+    let frost = bloodshot.Material3D {
+        albedo: v(0.50, 0.56, 0.64), roughness: 0.5, metallic: 0.35
+        weather: bloodshot.Weathering { ao_strength: 0.6, ao_radius: 0.25 * k, mottle: 0.5, micro_bump: 0.4, roughness_breakup: 0.4, scale: 3.0 / k }
+    }
+    let glass = bloodshot.Material3D {
+        albedo: v(0.62, 0.70, 0.80), roughness: 0.32
+        weather: bloodshot.Weathering { mottle: 0.6, micro_bump: 0.5, roughness_breakup: 0.5, scale: 4.0 / k }
+    }
+    for c in 0u64..LN_CHUNKS { s.instance(e.far[c], o.place, frost.clone()) }
+    // Index of the lantern nearest the camera.
+    let rel = o.eye.sub(o.place.origin)
+    let zdir = o.place.z.unit()
+    let near = rel.dot(zdir) / (e.spacing * k)
+    let total = (LN_CHUNK * LN_CHUNKS).to_i64()
+    let n0 = (near - 4.0).to_i64()
+    for j in 0i64..102i64 {
+        let idx = n0 + j
+        if idx >= 0i64 && idx < total {
+            let xf = o.place.compose(bloodshot.Transform3D.at(v(0.0, 0.0, e.spacing * idx.to_f32())))
+            let dist = (idx.to_f32() - near).abs()
+            if dist < 6.5 {
+                s.instance(e.frame, xf, frost.clone())
+                s.instance(e.globe, xf.scaled(1.2, 1.2, 1.2), glass.clone())
+            } else {
+                s.instance(e.mid, xf, frost.clone())
+            }
+        }
+    }
+    if o.ember > 0.0 {
+        let c = o.place.point(v(0.0, 0.0, e.spacing * o.ember_index.to_f32()))
+        s.instance(e.globe, bloodshot.Transform3D.at(c).scaled(1.215 * k, 1.215 * k, 1.215 * k), glow(o.ember_color.mul(1.6 * o.ember)))
+        s.instance(e.box, bloodshot.Transform3D.at(c).scaled(5.0 * k, 5.0 * k, 5.0 * k), wl_halo_material(e.halo, o.ember_color.mul(0.5 * o.ember), 5.0 * k))
+        s.point_light(e.card, bloodshot.PointLight3D { position: c, intensity: o.ember_color.mul(40.0 * o.ember * k * k), softening2: 2.0 * k * k, radius: 1.2 * k })
+    }
+    if o.sweep >= 0.0 {
+        let p = o.place.point(v(5.0, 3.5, e.spacing * o.sweep))
+        s.point_light(e.card, bloodshot.PointLight3D { position: p, intensity: o.sweep_color.mul(260.0 * o.sweep_power * k * k), softening2: 0.05 * k * k, radius: 0.8 * k })
+    }
+    if o.key.x + o.key.y + o.key.z > 0.0 {
+        wl_far_light(mut s, e.card, o.eye, o.key_dir, o.key, 3000.0 * k)
+    }
+}

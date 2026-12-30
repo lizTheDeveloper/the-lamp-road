@@ -1,0 +1,139 @@
+/// Score, Act I — The Fourth Star. D minor and cold: the drone and the recorder's light, the rhyme
+/// on the music box (cut dead with Tam's message), Rook's march, and the theme stated once.
+namespace bloodshot.opera
+
+pub fn cue_act1(c: ScoreCue) -> Vec<f32> {
+    if c.id.starts_with("a1s1") { return a1s1_recorder(c) }
+    if c.id.starts_with("a1s2") { return a1s2_linden(c) }
+    if c.id.starts_with("a1s3") { return a1s3_cold_ring(c) }
+    if c.id.starts_with("a1s4") { return a1s4_asha_fleet(c) }
+    a1s5_the_line(c)
+}
+
+/// One low drone; a single soft high note in time with the amber light.
+priv fn a1s1_recorder(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 5.0
+    let len = c.len
+    d.note(SUB, Note { t: 0.4, dur: len - 3.0, midi: 26.0, db: -21.0, att: 7.0, rel: 6.0 })
+    d.note(HUM, Note { t: 1.0, dur: len - 4.0, midi: 38.0, db: -27.0, att: 9.0, rel: 6.0, bloom: 0.1 })
+    d.note(STRINGS, Note { t: 5.0, dur: len - 9.0, midi: 45.0, db: -31.0, att: 8.0, rel: 6.0, arc: 0.3, bright: 0.05, bloom: 0.15 })
+    // The plunge: one breath in before the first word.
+    let first = c.first()
+    d.air(0.3, first + 1.0, 0.8, 150.0, 1400.0, -38.0)
+    d.note(STRINGS, Note { t: 0.6, dur: first, midi: 50.0, db: -27.0, att: (first * 0.8).to_f32(), rel: 4.0, arc: 0.7, bright: 0.1 })
+    d.note(STRINGS, Note { t: 0.6, dur: first, midi: 57.0, db: -30.0, att: (first * 0.8).to_f32(), rel: 4.0, arc: 0.7, bright: 0.1 })
+    d.light(2.0, len - 0.5, -25.0)
+    d.finish()
+}
+
+/// The rhyme on the music box over the drone; it stops dead, mid-phrase, with the cut.
+priv fn a1s2_linden(c: ScoreCue) -> Vec<f32> {
+    let cut = c.end_of("TAM", 2, 0.78)
+    let tam = c.at("TAM", 0, 0.2)
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.6
+    d.note(SUB, Note { t: 0.3, dur: cut + 2.0, midi: 26.0, db: -23.0, att: 3.0, rel: 1.0 })
+    d.note(HUM, Note { t: 0.3, dur: cut + 2.0, midi: 38.0, db: -28.0, att: 3.0, rel: 1.0 })
+    // Daylight going from gold to red: the same tune over D, then B minor, then G minor.
+    let span = (cut - tam) / 3.0
+    d.chord(STRINGS, 50.0, false, Note { t: tam - 1.0, dur: span + 1.5, db: -29.0, att: 2.5, rel: 3.0, arc: 0.4 })
+    d.chord(STRINGS, 47.0, true, Note { t: tam + span, dur: span + 0.5, db: -28.0, att: 2.5, rel: 3.0, arc: 0.4, bright: 0.15 })
+    d.chord(STRINGS, 43.0, true, Note { t: tam + span * 2.0, dur: span + 3.0, db: -26.0, att: 2.5, rel: 1.0, bright: 0.1 })
+    // Count the tune back from the cut so the cut lands two notes into the third phrase.
+    let b = MusicBox { eighth: 0.27, db: -23.0 }
+    let round = 26.0 * b.eighth
+    let into = (12.0 + 3.0) * b.eighth + 0.11
+    let start = cut - into
+    while start - round >= tam - 0.4 { start -= round }
+    d.rhyme_loop(start, cut, 2.0, b)
+    let stem = d.finish()
+    stem_cut(mut stem, cut, 0.005)
+    // After the silence, under "The message ends there": one cold open fifth.
+    let after = c.at("NARRATOR", 1, 0.88)
+    let e = Desk.new(c.len, c.seed + 1)
+    e.hall_s = 4.5
+    e.note(STRINGS, Note { t: after + 0.3, dur: c.len - after, midi: 38.0, db: -26.0, att: 3.0, rel: 5.0, bright: 0.05, bloom: 0.1 })
+    e.note(STRINGS, Note { t: after + 0.8, dur: c.len - after, midi: 45.0, db: -28.0, att: 3.0, rel: 5.0, bright: 0.05, bloom: 0.1 })
+    e.note(SUB, Note { t: after + 0.3, dur: c.len - after, midi: 26.0, db: -24.0, att: 3.0, rel: 5.0 })
+    stem_add(mut stem, e.finish())
+    move stem
+}
+
+/// Cold and sparse: long bowed tones, a lot of air.
+priv fn a1s3_cold_ring(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 5.5
+    d.hall_gain = 0.6
+    let len = c.len
+    d.air(0.2, len + 3.0, 0.5, 250.0, 2200.0, -45.0)
+    d.note(SUB, Note { t: 0.5, dur: len, midi: 26.0, db: -26.0, att: 4.0, rel: 5.0 })
+    // High, thin, without vibrato: one tone at a time, each left alone for a while.
+    let highs: [f32; 4] = [81.0, 76.0, 81.0, 77.0]
+    let gap = len / 4.0
+    for k in 0u64..4u64 {
+        d.note(STRINGS, Note { t: 1.0 + k.to_f64() * gap, dur: gap * 0.62, midi: highs[k], db: -31.0, att: 3.0, rel: 3.5, arc: 0.6, bright: 0.0, bloom: 0.3, vib: 0.0, detune: 3.0, pan: if (k & 1) == 0 { -0.3 } else { 0.3 } })
+    }
+    let coat = c.at("PELL", 1, 0.35)
+    d.note(STRINGS, Note { t: coat, dur: len - coat, midi: 38.0, db: -28.0, att: 4.0, rel: 5.0, bright: 0.05 })
+    d.note(STRINGS, Note { t: coat + 2.0, dur: len - coat - 2.0, midi: 45.0, db: -30.0, att: 4.0, rel: 5.0, bright: 0.05 })
+    let scales = c.at("PELL", 2, 0.55)
+    d.bronze(scales, 3.0, 8.0, 86.0, -38.0, 0.3)
+    // Wren's forty ships: a falling half step, alone.
+    let wren = c.at("WREN", 0, 0.75)
+    d.note(STRINGS, Note { t: wren + 0.4, dur: 2.2, midi: 65.0, db: -26.0, att: 0.9, rel: 1.2, vib: 8.0 })
+    d.note(STRINGS, Note { t: wren + 2.5, dur: 3.0, midi: 64.0, db: -27.0, att: 0.6, rel: 2.5, vib: 8.0 })
+    d.finish()
+}
+
+/// Rook's march: low, slow, restrained. It gives way to one warm line for Oru's private word.
+priv fn a1s4_asha_fleet(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.4
+    let rook = c.at("ROOK", 0, 0.3)
+    let oru = c.at("ORU", 2, 0.85)
+    // Only the tread under the narrator; the tune arrives with the admiral.
+    let lead = std.num.max<f64>(0.6, rook - 16.0 * 0.92 * (std.f64.floor((rook - 0.6) / (16.0 * 0.92))))
+    d.march(lead, rook, March { db: -26.0, tune: false })
+    d.march(rook, oru - 1.0, March { db: -23.0 })
+    d.note(HUM, Note { t: rook, dur: oru - rook - 1.0, midi: 38.0, db: -30.0, att: 4.0, rel: 2.0 })
+    let stem = d.finish()
+    stem_ramp(mut stem, oru - 1.2, oru + 0.4, 1.0, 0.0)
+    let e = Desk.new(c.len, c.seed + 1)
+    e.hall_s = 3.8
+    let line: [f32; 4] = [57.0, 62.0, 60.0, 57.0]
+    for k in 0u64..4u64 {
+        e.note(STRINGS, Note { t: oru + 0.3 + k.to_f64() * 2.1, dur: 2.2, midi: line[k], db: -24.0, att: 0.7, rel: 1.6, vib: 8.0, bright: 0.15, pan: -0.15 })
+    }
+    e.note(HUM, Note { t: oru, dur: c.len - oru, midi: 50.0, db: -30.0, att: 2.0, rel: 4.0 })
+    e.note(HUM, Note { t: oru, dur: c.len - oru, midi: 53.0, db: -32.0, att: 2.0, rel: 4.0 })
+    stem_add(mut stem, e.finish())
+    move stem
+}
+
+/// The main theme, stated once, plainly, rising. Its last note lands on "Jump."
+priv fn a1s5_the_line(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 4.2
+    let jump = c.end_of("IDRIS", 2, 0.9)
+    let t0: f64 = 1.6
+    let beat = std.num.max<f64>(1.0, (jump - 0.3 - t0) / 14.0)
+    for bar in 0u64..4u64 {
+        let lift = bar.to_f32() * 1.6
+        let from = if bar == 0 { 0u64 } else if bar == 1 { 4u64 } else if bar == 2 { 8u64 } else { 12u64 }
+        let to = if bar == 0 { 4u64 } else if bar == 1 { 8u64 } else if bar == 2 { 12u64 } else { 15u64 }
+        let t = t0 + bar.to_f64() * 4.0 * beat
+        d.theme(STRINGS, t, beat, from, to, 62.0, false, Note { db: -21.0 + lift, att: 0.35, rel: 0.9, vib: 7.0, bloom: 0.45 })
+        d.theme(HORN, t, beat, from, to, 50.0, false, Note { db: -25.0 + lift, att: 0.3, rel: 0.8, vib: 3.0, pan: -0.25 })
+        d.theme_chords(STRINGS, t, beat, bar, bar + 1, 50.0, false, Note { db: -29.0 + lift, att: 1.0, rel: 1.6, bright: 0.1 })
+        let (r, _) = theme_chord(bar, false, false)
+        d.note(SUB, Note { t, dur: beat * 4.0, midi: 26.0 + r + (if r < -4.0 { 12.0 } else { 0.0 }), db: -24.0, att: 0.6, rel: 1.0 })
+    }
+    // The jump: a breath in, the last note, and space folding shut.
+    let home = t0 + 14.0 * beat
+    d.air(home - 2.6, 3.4, 0.8, 300.0, 5000.0, -31.0)
+    d.drum(home + 0.05, 36.0, 1.8, -15.0)
+    d.chord(CHOIR, 50.0, false, Note { t: home, dur: 2.5, db: -22.0, att: 0.25, rel: 4.0, bright: 0.4 })
+    d.note(SUB, Note { t: home, dur: 3.0, midi: 26.0, db: -17.0, att: 0.05, rel: 4.0 })
+    d.finish()
+}

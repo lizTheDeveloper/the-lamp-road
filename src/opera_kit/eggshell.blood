@@ -1,0 +1,603 @@
+/// Opera kit · the eggshell.
+///
+/// A broken sphere 20 units in radius and 0.7 thick, pale as bone, cracked along jagged
+/// Voronoi lines into 12 continents and 12 smaller shards around the hole where it hatched.
+/// Every piece is its own mesh pair (bone outside plus fracture walls; ribbed inside), so
+/// `spread` can drift them apart and tumble them. The inner wall carries seashell ribs that
+/// converge on Cradle's point; `wake` runs pale blue light outward along them. A dim ember
+/// of a dead star sits at the centre and lights the hollow, so the cracks glow from inside.
+namespace bloodshot.opera_kit
+
+pub const EGGSHELL_R: f32 = 20.0
+priv const EG_TH: f32 = 0.7
+priv const EG_NL: u64 = 360u64
+priv const EG_NT: u64 = 180u64
+priv const EG_PIECES: u64 = 24u64
+priv const EG_BIG: u64 = 12u64
+priv const EG_BANDS: u64 = 16u64
+priv const EG_RIBS: u64 = 96u64
+
+/// Where the shell hatched: the cluster of small shards flies out from here.
+priv fn eg_hatch_dir() -> bloodshot.V3 { v(0.42, 0.50, 0.76).unit() }
+/// Cradle's point on the inner wall, roughly opposite the hatch.
+priv fn eg_cradle_dir() -> bloodshot.V3 { v(-0.55, -0.30, -0.78).unit() }
+
+priv fn eg_piece_dir(seed: u64, k: u64) -> bloodshot.V3 {
+    let h = eg_hatch_dir()
+    if k < EG_BIG {
+        // Continents: spread evenly, pushed away from the hatch.
+        let y = 1.0 - 2.0 * (k.to_f32() + 0.5) / EG_BIG.to_f32()
+        let r = std.f32.sqrt(1.0 - y * y)
+        let ph = 2.3999632 * k.to_f32() + 0.7
+        let d = v(r * std.f32.cos(ph), y, r * std.f32.sin(ph)).add(rnd_dir(seed, k, 1u64).mul(0.25)).unit()
+        return if d.dot(h) > 0.75 { d.sub(h.mul(0.6)).unit() } else { d }
+    }
+    h.add(rnd_dir(seed, k, 2u64).mul(0.16 + 0.30 * rnd(seed, k, 3u64))).unit()
+}
+
+/// Which piece owns direction `d`: nearest seed after a jagged warp.
+priv fn eg_piece_of(seed: u64, s32: u32, d: bloodshot.V3) -> u64 {
+    let p = d.mul(2.6)
+    let w = v(wl_fb(s32, p, 4u32), wl_fb(s32 + 1u32, p.add(v(3.1, 1.7, 5.3)), 4u32), wl_fb(s32 + 2u32, p.add(v(7.7, 2.2, 0.4)), 4u32))
+    let q = d.add(w.mul(0.22))
+    let best: u64 = 0u64
+    let bd: f32 = 1.0e9
+    for k in 0u64..EG_PIECES {
+        let c = eg_piece_dir(seed, k)
+        let dd = q.sub(c).length() * (if k < EG_BIG { 1.0 } else { 1.9 })
+        if dd < bd { bd = dd; best = k }
+    }
+    best
+}
+
+// ── Textures ────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+priv struct eg_BoneKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+    /// 0 = albedo, 1 = height.
+    priv mode: u32
+    priv inner: bool
+}
+
+/// One scale of impact craters on a 2:1 tile: a bowl with a raised lip, in the cells where
+/// `gate` lets one through. Returns about -1 (floor) .. 0.6 (lip).
+priv fn eg_crater(seed: u32, u: f32, vv: f32, cells: u32, keep: f32) -> f32 {
+    let (f1, _) = bloodshot.Noise { seed }.worley2_tile(u, vv, cells, cells / 2u32)
+    let which = bloodshot.Noise { seed: seed + 1u32 }.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: cells, period_y: cells / 2u32, octaves: 1u32 })
+    let gate = step01(keep - 0.08, keep + 0.08, which)
+    let size = bloodshot.Noise { seed: seed + 2u32 }.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: cells, period_y: cells / 2u32, octaves: 2u32 })
+    let r = f1 / std.num.max<f32>(0.12, 0.30 + 0.45 * size)
+    if r > 1.6 || gate <= 0.0 { return 0.0 }
+    let bowl = if r < 1.0 { r * r - 1.0 } else { 0.0 }
+    let lip = std.f32.exp(-(r - 1.05) * (r - 1.05) / 0.018)
+    (0.8 * bowl + 0.55 * lip) * gate
+}
+
+/// The outside of the shell: basins, craters and pores at four sizes, wavy growth strata and
+/// hairline cracks, so it reads as something bigger than a world. Returns (height, crack).
+priv fn eg_outer_surface(seed: u32, u0: f32, v0: f32) -> [f32; 2] {
+    let n = bloodshot.Noise { seed }
+    let wob = bloodshot.TileNoiseOptions { period_x: 16u32, period_y: 8u32, octaves: 4u32 }
+    let u = u0 + 0.034 * n.fbm2_tile(u0, v0, wob)
+    let vv = v0 + 0.068 * bloodshot.Noise { seed: seed + 4u32 }.fbm2_tile(u0, v0, wob)
+    let basins = eg_crater(seed + 11u32, u, vv, 6u32, 0.0)
+    let craters = eg_crater(seed + 13u32, u, vv, 22u32, 0.12)
+    let small = eg_crater(seed + 17u32, u, vv, 74u32, 0.18)
+    let (p1, _) = bloodshot.Noise { seed: seed + 9u32 }.worley2_tile(u, vv, 220u32, 110u32)
+    let pores = step01(0.08, 0.30, p1)
+    let (_, c21) = bloodshot.Noise { seed: seed + 21u32 }.worley2_tile(u, vv, 26u32, 13u32)
+    let (_, d21) = bloodshot.Noise { seed: seed + 23u32 }.worley2_tile(u, vv, 90u32, 45u32)
+    let where = step01(-0.05, 0.25, n.fbm2_tile(u0, v0, bloodshot.TileNoiseOptions { period_x: 6u32, period_y: 3u32, octaves: 3u32 }))
+    let crack = std.num.max<f32>((1.0 - step01(0.0, 0.022, c21)) * where, (1.0 - step01(0.0, 0.035, d21)) * 0.35 * (1.0 - where))
+    let band = vv * 11.0 + 1.6 * n.fbm2_tile(u0, v0, bloodshot.TileNoiseOptions { period_x: 5u32, period_y: 5u32, octaves: 4u32 })
+    let step = band - std.f32.floor(band)
+    let strata = step01(0.0, 0.72, step) - step01(0.90, 1.0, step)
+    let fine = n.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: 48u32, period_y: 24u32, octaves: 5u32 })
+    let ridge = 1.0 - std.num.min<f32>(1.0, 3.0 * n.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: 12u32, period_y: 6u32, octaves: 6u32 }).abs())
+    let h = 0.44 + 0.22 * basins + 0.19 * craters + 0.09 * small + 0.05 * ridge * ridge + 0.05 * (pores - 1.0) + 0.10 * strata + 0.17 * fine - 0.10 * crack
+    // Pore floors are stained darker too, so they read at a grazing light.
+    [sat(h), std.num.max<f32>(crack, 0.40 * (1.0 - pores))]
+}
+
+priv fn eg_bone_height(k: eg_BoneKernel, u: f32, vv: f32) -> f32 {
+    // Seashell: ribs along v (constant u), finer growth lines across them.
+    let n = bloodshot.Noise { seed: k.seed }
+    let ribs = 0.5 + 0.5 * std.f32.cos(u * TAU * EG_RIBS.to_f32())
+    let grow = 0.5 + 0.5 * std.f32.cos(vv * TAU * 64.0 + 3.0 * n.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: 8u32, period_y: 8u32, octaves: 3u32 }))
+    0.62 * ribs * ribs + 0.10 * grow
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for eg_BoneKernel {
+    fn eval(k: eg_BoneKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let u = (x.to_f32() + 0.5) / k.w.to_f32()
+        let vv = (y.to_f32() + 0.5) / k.h.to_f32()
+        if !k.inner {
+            let s = eg_outer_surface(k.seed, u, vv)
+            let h = s[0]
+            if k.mode == 1u32 { return bloodshot.Rgba2D { r: h, g: h, b: h, a: 1.0 } }
+            let n = bloodshot.Noise { seed: k.seed + 3u32 }
+            let stain = n.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: 4u32, period_y: 2u32, octaves: 6u32 })
+            let bone = vmix(v(0.40, 0.34, 0.26), v(0.93, 0.89, 0.79), step01(0.24, 0.66, h))
+            let aged = vmix(bone, v(0.62, 0.50, 0.36), step01(0.04, 0.42, stain) * 0.45)
+            let c = vmix(aged, v(0.10, 0.07, 0.05), s[1] * 0.6).mul(0.92 + 0.22 * stain)
+            return bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+        }
+        let h = eg_bone_height(k, u, vv)
+        if k.mode == 1u32 { return bloodshot.Rgba2D { r: h, g: h, b: h, a: 1.0 } }
+        let n = bloodshot.Noise { seed: k.seed + 3u32 }
+        let stain = n.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: 4u32, period_y: 2u32, octaves: 5u32 })
+        let base = vmix(v(0.075, 0.062, 0.062), v(0.27, 0.22, 0.17), sat(h * 1.3))
+        let c = base.mul(0.80 + 0.35 * stain)
+        bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 }
+    }
+}
+
+/// The broken face of the shell: u runs from the outer skin (0) to the hollow (1). Ember
+/// light is strongest at the inner lip and catches on the strata on its way out.
+@derive(Copy)
+priv struct EgWallKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for EgWallKernel {
+    fn eval(k: EgWallKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let u = (x.to_f32() + 0.5) / k.w.to_f32()
+        let vv = (y.to_f32() + 0.5) / k.h.to_f32()
+        let n = bloodshot.Noise { seed: k.seed }
+        let rough = n.fbm2_tile(u, vv, bloodshot.TileNoiseOptions { period_x: 8u32, period_y: 8u32, octaves: 5u32 })
+        let d = sat(u + 0.22 * rough)
+        // The strata only tint the falloff. At full depth they read as hard steps of flat colour once a
+        // broken face fills the frame (the chase in a2s5), because the glow's hue turns with its level.
+        let layer = 0.5 + 0.5 * std.f32.cos(TAU * (d * 5.0 + 1.5 * rough))
+        let swell = n.fbm2_tile(0.37, vv, bloodshot.TileNoiseOptions { period_x: 4u32, period_y: 4u32, octaves: 4u32 })
+        let run = 0.16 + 0.95 * step01(-0.28, 0.30, swell)
+        let e = sat(0.012 + std.f32.pow(d, 4.2) * (0.56 + 0.20 * layer) * run + 0.45 * step01(0.91, 0.99, u) * run)
+        bloodshot.Rgba2D { r: e, g: e * (0.30 + 0.50 * e), b: e * (0.07 + 0.50 * e * e), a: 1.0 }
+    }
+}
+
+@derive(Copy)
+priv struct EgEmberKernel {
+    priv seed: u32
+    priv w: u32
+    priv h: u32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for EgEmberKernel {
+    fn eval(k: EgEmberKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        // A cooling crust: dark plates, glowing seams, a few hot patches.
+        let lon = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let lat = (0.5 - (y.to_f32() + 0.5) / k.h.to_f32()) * PI
+        let d = wl_dir(lon, lat)
+        let n = bloodshot.Noise { seed: k.seed }
+        let w = v(wl_fb(k.seed + 1u32, d.mul(3.0), 3u32), wl_fb(k.seed + 2u32, d.mul(3.0).add(v(4.0, 1.0, 7.0)), 3u32), wl_fb(k.seed + 3u32, d.mul(3.0).add(v(2.0, 8.0, 3.0)), 3u32))
+        let q = d.mul(4.5).add(w.mul(0.6))
+        let cell = n.worley3(q.x, q.y, q.z)
+        let seam = 1.0 - step01(0.0, 0.16, cell.f2_minus_f1.value)
+        let hot = step01(0.1, 0.6, wl_fb(k.seed + 4u32, d.mul(1.7), 4u32))
+        let fine = 0.5 + 0.5 * wl_fb(k.seed + 5u32, d.mul(22.0), 3u32)
+        let e = 0.10 + 0.22 * hot * fine + seam * seam * (0.55 + 0.45 * hot)
+        bloodshot.Rgba2D { r: e, g: e * (0.72 + 0.28 * seam), b: e * (0.50 + 0.45 * seam * hot), a: 1.0 }
+    }
+}
+
+priv fn eg_normal_from(hf: bloodshot.Color2D, gain: f32, mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let w = hf.w
+    let h = hf.h
+    let sl = bloodshot.Slope2D.zeros(w, h)
+    for y in 0u32..h {
+        for x in 0u32..w {
+            let xl = (x + w - 1u32) % w
+            let xr = (x + 1u32) % w
+            let yu = (y + h - 1u32) % h
+            let yd = (y + 1u32) % h
+            let dx = (hf.r[(y * w + xr).to_u64()] - hf.r[(y * w + xl).to_u64()]) * gain
+            let dy = (hf.r[(yu * w + x).to_u64()] - hf.r[(yd * w + x).to_u64()]) * gain
+            sl.set(x, y, -dx, -dy)
+        }
+    }
+    sl.upload_normal16(mut g)?
+}
+
+// ── Geometry ────────────────────────────────────────────────────────────────
+
+/// The built shell.
+@derive(Copy)
+pub struct Eggshell {
+    pub outer: [bloodshot.MeshId; 24]
+    pub inner: [bloodshot.MeshId; 24]
+    /// Fracture faces, rim splinters and the dust glinting along each crack.
+    pub walls: [bloodshot.MeshId; 24]
+    pub wall_map: bloodshot.Map3D
+    /// Rib light strips: piece * 16 + band. Empty slots hold index 0xFFFF_FFFF.
+    pub ribs: [bloodshot.MeshId; 384]
+    pub bone: bloodshot.Map3D
+    pub bone_n: bloodshot.Map3D
+    pub nacre: bloodshot.Map3D
+    pub nacre_n: bloodshot.Map3D
+    pub ember_map: bloodshot.Map3D
+    pub ball: bloodshot.MeshId
+    pub box: bloodshot.MeshId
+    pub halo: bloodshot.VolId
+    pub card: bloodshot.MeshId
+    pub seed: u64
+}
+
+priv fn eg_grid_dir(i: u64, j: u64) -> bloodshot.V3 {
+    let lon = TAU * (i % EG_NL).to_f32() / EG_NL.to_f32()
+    let lat = (j.to_f32() / EG_NT.to_f32() - 0.5) * PI
+    wl_dir(lon, lat)
+}
+
+/// Inner-wall UV of direction `d`: u = azimuth about Cradle's axis (unwrapped near `near_u`), v = polar angle / PI.
+priv fn eg_inner_uv(d: bloodshot.V3, near_u: f32, first: bool) -> bloodshot.UV3D {
+    let c = eg_cradle_dir()
+    let ex = v(0.0, 1.0, 0.0).cross(c).unit()
+    let ez = c.cross(ex)
+    let pol = std.f32.acos(std.num.max<f32>(-1.0, std.num.min<f32>(1.0, d.dot(c))))
+    let u0 = std.f32.atan2(d.dot(ez), d.dot(ex)) / TAU
+    let u = if first { u0 } else if u0 - near_u > 0.5 { u0 - 1.0 } else if near_u - u0 > 0.5 { u0 + 1.0 } else { u0 }
+    bloodshot.UV3D { u, v: pol / PI }
+}
+
+priv fn eg_rib_strip(mut m: bloodshot.Mesh3D, az: f32, p0: f32, p1: f32) {
+    let c = eg_cradle_dir()
+    let ex = v(0.0, 1.0, 0.0).cross(c).unit()
+    let ez = c.cross(ex)
+    let r = EGGSHELL_R - EG_TH - 0.035
+    let side = ez.mul(std.f32.cos(az)).sub(ex.mul(std.f32.sin(az)))
+    let steps = 3u64
+    for q in 0u64..steps {
+        let a0 = p0 + (p1 - p0) * q.to_f32() / steps.to_f32()
+        let a1 = p0 + (p1 - p0) * (q + 1u64).to_f32() / steps.to_f32()
+        let radial = ex.mul(std.f32.cos(az)).add(ez.mul(std.f32.sin(az)))
+        let d0 = c.mul(std.f32.cos(a0)).add(radial.mul(std.f32.sin(a0)))
+        let d1 = c.mul(std.f32.cos(a1)).add(radial.mul(std.f32.sin(a1)))
+        // Narrow toward Cradle's pole so the ribs do not pile into a blob.
+        let w0 = 0.04 * std.num.min<f32>(1.0, 0.25 + std.f32.sin(a0) * 2.0)
+        let w1 = 0.04 * std.num.min<f32>(1.0, 0.25 + std.f32.sin(a1) * 2.0)
+        let n = d0.add(d1).unit().mul(-1.0)
+        let a = d0.mul(r).sub(side.mul(w0))
+        let b = d0.mul(r).add(side.mul(w0))
+        let cc = d1.mul(r).add(side.mul(w1))
+        let dd = d1.mul(r).sub(side.mul(w1))
+        m.push_quad_uv([a, b, cc, dd], [bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 }, bloodshot.UV3D { u: 0.0, v: 1.0 }], n)
+    }
+}
+
+priv fn eg_cell(ids: Vec<u64>, d: bloodshot.V3) -> u64 {
+    let lat = std.f64.asin(std.num.max<f32>(-1.0, std.num.min<f32>(1.0, d.y)).to_f64()).to_f32()
+    let lon0 = std.f32.atan2(d.z, d.x)
+    let lon = if lon0 < 0.0 { lon0 + TAU } else { lon0 }
+    let gi = std.num.min<u64>((lon / TAU * EG_NL.to_f32()).to_u64(), EG_NL - 1u64)
+    let gj = std.num.min<u64>(((lat / PI + 0.5) * EG_NT.to_f32()).to_u64(), EG_NT - 1u64)
+    ids[gj * EG_NL + gi]
+}
+
+/// Flat ink times a map (empty = none): glows without being sampled as a light.
+priv fn eg_ink(e: bloodshot.V3, map: bloodshot.Map3D) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 1.0, specular_weight: 0.0, print_color: e, print_mix: 1.0, albedo_map: map }
+}
+
+/// A splinter: a small jagged tetrahedron about `p`.
+priv fn eg_splinter(mut m: bloodshot.Mesh3D, seed: u64, id: u64, p: bloodshot.V3, size: f32, uv: f32) {
+    let q = [p.add(rnd_dir(seed, id, 41u64).mul(size)), p.add(rnd_dir(seed, id, 43u64).mul(size)), p.add(rnd_dir(seed, id, 45u64).mul(size)), p.add(rnd_dir(seed, id, 47u64).mul(size * 1.6))]
+    let faces: [[u64; 3]; 4] = [[0u64, 1u64, 2u64], [0u64, 3u64, 1u64], [1u64, 3u64, 2u64], [2u64, 3u64, 0u64]]
+    for f in 0u64..4u64 {
+        let a = q[faces[f][0]]
+        let b = q[faces[f][1]]
+        let c = q[faces[f][2]]
+        let n = b.sub(a).cross(c.sub(a))
+        if n.length() > 1.0e-9 {
+            let base = m.positions.len()
+            m.vertex(a, n.unit(), uv, 0.3)
+            m.vertex(b, n.unit(), uv, 0.5)
+            m.vertex(c, n.unit(), uv, 0.7)
+            m.triangle(base, base + 1u64, base + 2u64)
+        }
+    }
+}
+
+/// One step of a crack's edge between grid directions `a` and `b`: the fracture face, now and
+/// then a splinter standing on the rim, and a few motes of glinting dust over the gap.
+priv fn eg_break(mut bone: bloodshot.Mesh3D, mut glow_side: bloodshot.Mesh3D, seed: u64, id: u64, a: bloodshot.V3, b: bloodshot.V3) {
+    let ro = EGGSHELL_R
+    let ri = EGGSHELL_R - EG_TH
+    // v follows the position, so the glow waxes and wanes along the crack.
+    let va = 0.9 * a.x + 1.3 * a.y + 0.7 * a.z
+    let vb = 0.9 * b.x + 1.3 * b.y + 0.7 * b.z
+    let face = b.sub(a).cross(a).unit()
+    glow_side.push_quad_uv([a.mul(ro), a.mul(ri), b.mul(ri), b.mul(ro)], [bloodshot.UV3D { u: 0.0, v: va }, bloodshot.UV3D { u: 1.0, v: va }, bloodshot.UV3D { u: 1.0, v: vb }, bloodshot.UV3D { u: 0.0, v: vb }], face)
+    if rnd(seed, id, 50u64) < 0.30 {
+        let t = rnd(seed, id, 51u64)
+        let d = vmix(a, b, t).unit()
+        let size = 0.03 + 0.10 * rnd(seed, id, 52u64) * rnd(seed, id, 53u64)
+        eg_splinter(mut bone, seed + 3u64, id, d.mul(ro + 0.2 * size), size, t)
+    }
+    if rnd(seed, id, 55u64) < 0.16 {
+        let d = vmix(a, b, rnd(seed, id, 56u64)).unit().add(rnd_dir(seed, id, 57u64).mul(0.025)).unit()
+        let lift = ro - 0.2 + 1.6 * rnd(seed, id, 58u64) * rnd(seed, id, 59u64)
+        eg_splinter(mut glow_side, seed + 7u64, id, d.mul(lift), 0.018 + 0.028 * rnd(seed, id, 60u64), 0.93)
+    }
+}
+
+/// Build the shell once: 72 piece meshes, up to 384 rib-light strips, baked maps.
+pub fn build_eggshell(mut g: bloodshot.Geometry3D, seed: u64) -> Eggshell needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    build_eggshell_sized(mut g, seed, 1u32)?
+}
+
+/// `build_eggshell` with its bone and nacre maps `shrink` times smaller each way (1 or 2), for
+/// pictures that never go above 720 rows: a quarter of the map bake.
+pub fn build_eggshell_sized(mut g: bloodshot.Geometry3D, seed: u64, shrink: u32) -> Eggshell needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let mw = 2048u32 / std.num.max<u32>(1u32, std.num.min<u32>(shrink, 2u32))
+    let mh = mw / 2u32
+    let s32 = (seed & 0xFFFFu64).to_u32() * 13u32 + 5u32
+    // Piece of every lat-long cell.
+    let ids: Vec<u64> = []
+    for j in 0u64..EG_NT {
+        for i in 0u64..EG_NL {
+            let lon = TAU * (i.to_f32() + 0.5) / EG_NL.to_f32()
+            let lat = ((j.to_f32() + 0.5) / EG_NT.to_f32() - 0.5) * PI
+            ids.push(eg_piece_of(seed, s32, wl_dir(lon, lat)))
+        }
+    }
+    // Vertex directions; relax the vertices that sit on a crack so the stair-steps become clean jagged lines.
+    let dirs: Vec<bloodshot.V3> = []
+    let onb: Vec<bool> = []
+    for j in 0u64..(EG_NT + 1u64) {
+        for i in 0u64..EG_NL {
+            dirs.push(eg_grid_dir(i, j))
+            let edge = if j == 0u64 || j == EG_NT { false } else {
+                let il = (i + EG_NL - 1u64) % EG_NL
+                let a = ids[(j - 1u64) * EG_NL + il]
+                a != ids[(j - 1u64) * EG_NL + i] || a != ids[j * EG_NL + il] || a != ids[j * EG_NL + i]
+            }
+            onb.push(edge)
+        }
+    }
+    for pass in 0u64..3u64 {
+        let _ = pass
+        let next: Vec<bloodshot.V3> = []
+        for j in 0u64..(EG_NT + 1u64) {
+            for i in 0u64..EG_NL {
+                let a = j * EG_NL + i
+                if !onb[a] { next.push(dirs[a]) } else {
+                    let sum = dirs[a].mul(2.0)
+                    let l = j * EG_NL + (i + EG_NL - 1u64) % EG_NL
+                    let r = j * EG_NL + (i + 1u64) % EG_NL
+                    let u = (j - 1u64) * EG_NL + i
+                    let d = (j + 1u64) * EG_NL + i
+                    if onb[l] { sum = sum.add(dirs[l]) }
+                    if onb[r] { sum = sum.add(dirs[r]) }
+                    if onb[u] { sum = sum.add(dirs[u]) }
+                    if onb[d] { sum = sum.add(dirs[d]) }
+                    next.push(sum.unit())
+                }
+            }
+        }
+        dirs = next
+    }
+    let first_out = bloodshot.MeshId { index: 0u32 }
+    let outer = [first_out; 24]
+    let inner = [first_out; 24]
+    let walls = [first_out; 24]
+    let ro = EGGSHELL_R
+    let ri = EGGSHELL_R - EG_TH
+    for k in 0u64..EG_PIECES {
+        let mo = bloodshot.Mesh3D {}
+        let mi = bloodshot.Mesh3D {}
+        let mw = bloodshot.Mesh3D {}
+        for j in 0u64..EG_NT {
+            for i in 0u64..EG_NL {
+                if ids[j * EG_NL + i] == k {
+                    let i1 = (i + 1u64) % EG_NL
+                    let d00 = dirs[j * EG_NL + i]
+                    let d10 = dirs[j * EG_NL + i1]
+                    let d01 = dirs[(j + 1u64) * EG_NL + i]
+                    let d11 = dirs[(j + 1u64) * EG_NL + i1]
+                    let u0 = i.to_f32() / EG_NL.to_f32()
+                    let u1 = (i + 1u64).to_f32() / EG_NL.to_f32()
+                    let v0 = j.to_f32() / EG_NT.to_f32()
+                    let v1 = (j + 1u64).to_f32() / EG_NT.to_f32()
+                    // Outside (seen from outside: i grows to the left, so wind 00, 01, 11, 10).
+                    let b = mo.positions.len()
+                    mo.vertex(d00.mul(ro), d00, u0, v0)
+                    mo.vertex(d01.mul(ro), d01, u0, v1)
+                    mo.vertex(d11.mul(ro), d11, u1, v1)
+                    mo.vertex(d10.mul(ro), d10, u1, v0)
+                    if j > 0u64 { mo.triangle(b, b + 1u64, b + 2u64) }
+                    if j < EG_NT - 1u64 || true { mo.triangle(b, b + 2u64, b + 3u64) }
+                    // Inside.
+                    let t00 = eg_inner_uv(d00, 0.0, true)
+                    let t10 = eg_inner_uv(d10, t00.u, false)
+                    let t01 = eg_inner_uv(d01, t00.u, false)
+                    let t11 = eg_inner_uv(d11, t00.u, false)
+                    let c = mi.positions.len()
+                    mi.vertex(d00.mul(ri), d00.mul(-1.0), t00.u, t00.v)
+                    mi.vertex(d10.mul(ri), d10.mul(-1.0), t10.u, t10.v)
+                    mi.vertex(d11.mul(ri), d11.mul(-1.0), t11.u, t11.v)
+                    mi.vertex(d01.mul(ri), d01.mul(-1.0), t01.u, t01.v)
+                    mi.triangle(c, c + 1u64, c + 2u64)
+                    mi.triangle(c, c + 2u64, c + 3u64)
+                    // Fracture walls where the neighbour belongs to another piece.
+                    let il = (i + EG_NL - 1u64) % EG_NL
+                    if ids[j * EG_NL + il] != k { eg_break(mut mo, mut mw, seed, j * EG_NL * 4u64 + i * 4u64, d00, d01) }
+                    if ids[j * EG_NL + i1] != k { eg_break(mut mo, mut mw, seed, j * EG_NL * 4u64 + i * 4u64 + 1u64, d11, d10) }
+                    if j > 0u64 && ids[(j - 1u64) * EG_NL + i] != k { eg_break(mut mo, mut mw, seed, j * EG_NL * 4u64 + i * 4u64 + 2u64, d10, d00) }
+                    if j + 1u64 < EG_NT && ids[(j + 1u64) * EG_NL + i] != k { eg_break(mut mo, mut mw, seed, j * EG_NL * 4u64 + i * 4u64 + 3u64, d01, d11) }
+                }
+            }
+        }
+        if mo.positions.len() == 0u64 {
+            // A seed that won no cells: park a speck inside the shell wall.
+            let d = eg_piece_dir(seed, k)
+            wl_box(mut mo, d.mul(ro - 0.3), d, v(0.05, 0.05, 0.05), 1.0)
+            wl_box(mut mi, d.mul(ro - 0.4), d, v(0.05, 0.05, 0.05), 1.0)
+            wl_box(mut mw, d.mul(ro - 0.5), d, v(0.05, 0.05, 0.05), 1.0)
+        }
+        outer[k] = g.add(mo)
+        inner[k] = g.add(mi)
+        walls[k] = g.add(mw)
+    }
+    // Rib lights, grouped by the piece they ride on and by polar band from Cradle's point.
+    let none = bloodshot.MeshId { index: 0xFFFF_FFFFu32 }
+    let ribs = [none; 384]
+    let c = eg_cradle_dir()
+    let ex = v(0.0, 1.0, 0.0).cross(c).unit()
+    let ez = c.cross(ex)
+    for k in 0u64..EG_PIECES {
+        for b in 0u64..EG_BANDS {
+            let m = bloodshot.Mesh3D {}
+            let p0 = 0.035 + (PI - 0.07) * b.to_f32() / EG_BANDS.to_f32()
+            let p1 = 0.035 + (PI - 0.07) * (b + 1u64).to_f32() / EG_BANDS.to_f32()
+            for r in 0u64..EG_RIBS {
+                // Near the pole only every fourth rib carries light, then every second, then all.
+                let keep = if b == 0u64 { r % 4u64 == 0u64 } else if b <= 2u64 || b >= EG_BANDS - 3u64 { r % 2u64 == 0u64 } else { true }
+                if keep {
+                    let az = TAU * r.to_f32() / EG_RIBS.to_f32()
+                    let pm = (p0 + p1) * 0.5
+                    let radial = ex.mul(std.f32.cos(az)).add(ez.mul(std.f32.sin(az)))
+                    let dm = c.mul(std.f32.cos(pm)).add(radial.mul(std.f32.sin(pm)))
+                    let lat = std.f64.asin(dm.y.to_f64()).to_f32()
+                    let lon0 = std.f32.atan2(dm.z, dm.x)
+                    let lon = if lon0 < 0.0 { lon0 + TAU } else { lon0 }
+                    let gi = std.num.min<u64>((lon / TAU * EG_NL.to_f32()).to_u64(), EG_NL - 1u64)
+                    let gj = std.num.min<u64>(((lat / PI + 0.5) * EG_NT.to_f32()).to_u64(), EG_NT - 1u64)
+                    // Only where both ends ride the same piece, so no strip hangs over a crack.
+                    let d0 = c.mul(std.f32.cos(p0)).add(radial.mul(std.f32.sin(p0)))
+                    let d1 = c.mul(std.f32.cos(p1)).add(radial.mul(std.f32.sin(p1)))
+                    if ids[gj * EG_NL + gi] == k && eg_cell(ids, d0) == k && eg_cell(ids, d1) == k { eg_rib_strip(mut m, az, p0, p1) }
+                }
+            }
+            if m.positions.len() > 0u64 { ribs[k * EG_BANDS + b] = g.add(m) }
+        }
+    }
+    let bone_k = eg_BoneKernel { seed: s32, w: mw, h: mh, mode: 0u32, inner: false }
+    let bone = bloodshot.Color2D.bake_par(mw, mh, bone_k).upload_srgb(mut g)?
+    let bone_h = bloodshot.Color2D.bake_par(mw, mh, eg_BoneKernel { mode: 1u32, ..bone_k })
+    let nacre_k = eg_BoneKernel { seed: s32 + 50u32, w: mw, h: mh, mode: 0u32, inner: true }
+    let nacre = bloodshot.Color2D.bake_par(mw, mh, nacre_k).upload_srgb(mut g)?
+    let nacre_h = bloodshot.Color2D.bake_par(mw, mh, eg_BoneKernel { mode: 1u32, ..nacre_k })
+    let ember_map = bloodshot.Color2D.bake_par(1024u32, 512u32, EgEmberKernel { seed: s32 + 90u32, w: 1024u32, h: 512u32 }).upload_srgb(mut g)?
+    let wall_map = bloodshot.Color2D.bake_par(256u32, 256u32, EgWallKernel { seed: s32 + 130u32, w: 256u32, h: 256u32 }).upload_srgb(mut g)?
+    Eggshell {
+        ember_map, outer, inner, walls, wall_map, ribs, bone, bone_n: eg_normal_from(bone_h, 4.5, mut g)?, nacre, nacre_n: eg_normal_from(nacre_h, 5.0, mut g)?
+        ball: g.add(uv_sphere(48u64, 24u64, false)), box: g.add(wl_volume_box()), halo: wl_halo_volume(mut g, 1.2)?
+        card: g.add(bloodshot.Mesh3D.panel()), seed
+    }
+}
+
+/// Per-frame state of the eggshell.
+pub struct EggshellParams {
+    /// Where the shell sits; uniform scale allowed.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// How far the pieces have drifted: 0 = whole egg, 0.18 = as found (cracks open, hatch hole clear), 1 = flying apart.
+    pub spread: f32 = 0.18
+    /// Extra slow tumble of the pieces, radians at full weight; animate it with time while the shell breaks.
+    pub tumble: f32 = 0.0
+    /// Brightness of the ember star at the centre and of its light on the hollow, 0..1+.
+    pub ember: f32 = 1.0
+    /// Colour of the ember.
+    pub ember_color: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.80, z: 0.62 }
+    /// Cradle waking, 0..1: a pale blue light at Cradle's point, then light running outward along the ribs.
+    pub wake: f32 = 0.0
+    /// Colour of Cradle's light.
+    pub wake_color: bloodshot.V3 = bloodshot.V3 { x: 0.50, y: 0.78, z: 1.0 }
+    /// An outside light as irradiance, travelling along `key_dir` (no visible disc). Zero = off.
+    pub key: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub key_dir: bloodshot.V3 = bloodshot.V3 { x: -0.8, y: -0.37, z: 0.2 }
+    /// Draw the inner walls and rib lights (switch off for far shots to save instances).
+    pub inside: bool = true
+    /// Extra large-scale mottling of the bone (shader-time weathering), 0..1. The baked bone
+    /// already has its own stains; this hides the texture repeat but costs about 15% of the trace.
+    pub mottle: f32 = 0.0
+    /// Soft glow volumes around the ember and Cradle's light, 0..1. They are the costly part of this element
+    /// (volumes put the whole frame on the tracer's slow tier): keep at 0 unless the shot needs the haze.
+    pub haze: f32 = 0.0
+}
+
+priv fn eg_piece_pose(seed: u64, k: u64, o: EggshellParams) -> bloodshot.Transform3D {
+    let c = eg_piece_dir(seed, k)
+    let sp = o.spread
+    let m = if k < EG_BIG { 0.25 + 0.35 * rnd(seed, k, 10u64) } else { 1.1 + 2.6 * rnd(seed, k, 10u64) }
+    // Shards get a sideways kick as well, so the hatch looks burst, not lifted.
+    let side = if k < EG_BIG { v(0.0, 0.0, 0.0) } else { rnd_dir(seed, k, 11u64).mul(0.35 * EGGSHELL_R * sp * rnd(seed, k, 12u64)) }
+    let axis = rnd_dir(seed, k, 13u64)
+    let w = if k < EG_BIG { 0.25 } else { 1.0 }
+    let ang = (sp * 0.5 + o.tumble) * w * sgn(seed, k, 14u64)
+    let rot = bloodshot.Transform3D {}.rotated_about(axis, ang)
+    let pivot = c.mul(EGGSHELL_R - EG_TH * 0.5)
+    let origin = pivot.sub(rot.point(pivot)).add(c.mul(EGGSHELL_R * sp * m)).add(side)
+    bloodshot.Transform3D { x: rot.x, y: rot.y, z: rot.z, origin }
+}
+
+/// Cradle's point in shell-local coordinates (on the inner wall), for cameras and for the ship to fly toward.
+pub fn eggshell_cradle_point() -> bloodshot.V3 { eg_cradle_dir().mul(EGGSHELL_R - EG_TH - 0.25) }
+
+/// Centre direction of the hatch hole in shell-local coordinates: the way in.
+pub fn eggshell_hatch_dir() -> bloodshot.V3 { eg_hatch_dir() }
+
+/// Draw the shell: 24 outer pieces, 24 inner pieces, the ember star with its glow and light,
+/// Cradle's light and up to 384 rib-light strips while `wake` > 0. 74 to about 460 instances.
+pub fn draw_eggshell(mut s: bloodshot.Scene3D, t: f32, e: Eggshell, o: EggshellParams) {
+    let _ = t
+    let k = wl_scale(o.place)
+    let bone = bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), albedo_map: e.bone, normal_map: e.bone_n, normal_strength: 1.15, roughness: 0.68, uv_scale: 3.0
+        weather: bloodshot.Weathering { mottle: 0.4 * o.mottle, scale: 0.11 / k }
+    }
+    let nacre = bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), albedo_map: e.nacre, normal_map: e.nacre_n, normal_strength: 0.55, roughness: 0.46, uv_scale: 1.0
+    }
+    // Broken faces are flat ink: they spill the ember's colour without costing any light sampling.
+    let spill = bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 1.0, specular_weight: 0.0, print_mix: 1.0, albedo_map: e.wall_map
+        print_color: vmul(o.ember_color, v(1.0, 0.72, 0.50)).mul(3.6 * o.ember + 0.05)
+    }
+    let front = sat(o.wake) * (EG_BANDS.to_f32() + 3.0)
+    for p in 0u64..EG_PIECES {
+        let xf = o.place.compose(eg_piece_pose(e.seed, p, o))
+        s.instance(e.outer[p], xf, bone.clone())
+        s.instance(e.walls[p], xf, spill.clone())
+        if o.inside {
+            s.instance(e.inner[p], xf, nacre.clone())
+            if o.wake > 0.0 {
+                for b in 0u64..EG_BANDS {
+                    let id = e.ribs[p * EG_BANDS + b]
+                    if id.index != 0xFFFF_FFFFu32 {
+                        let lit = step01(b.to_f32(), b.to_f32() + 2.5, front)
+                        // The running front is brighter than the settled glow behind it.
+                        let head = lit * (1.0 - step01(b.to_f32() + 2.5, b.to_f32() + 6.0, front))
+                        let a = lit * 0.9 + head * 3.0
+                        if a > 0.004 { s.instance(id, xf, eg_ink(o.wake_color.mul(a), bloodshot.Map3D {})) }
+                    }
+                }
+            }
+        }
+    }
+    if o.ember > 0.0 {
+        let c = o.place.origin
+        // The star is flat ink too; the point light below does its lighting.
+        s.instance(e.ball, bloodshot.Transform3D.at(c).scaled(1.3 * k, 1.3 * k, 1.3 * k), eg_ink(v(1.0, 0.82, 0.60).mul(9.0 * std.num.max<f32>(o.ember, 0.25)), e.ember_map))
+        s.point_light(e.card, bloodshot.PointLight3D {
+            position: c, intensity: o.ember_color.mul(900.0 * o.ember * k * k), softening2: 0.02 * k * k, radius: 1.3 * k
+        })
+    }
+    if o.wake > 0.0 {
+        let on = step01(0.0, 0.10, o.wake)
+        let cp = o.place.point(eggshell_cradle_point())
+        s.instance(e.ball, bloodshot.Transform3D.at(cp).scaled(0.16 * k, 0.16 * k, 0.16 * k), eg_ink(o.wake_color.mul(22.0 * on), bloodshot.Map3D {}))
+        if o.haze > 0.0 { s.instance(e.box, bloodshot.Transform3D.at(cp).scaled(2.4 * k, 2.4 * k, 2.4 * k), wl_halo_material(e.halo, o.wake_color.mul(0.8 * on * o.haze), 2.4 * k)) }
+        s.point_light(e.card, bloodshot.PointLight3D {
+            position: o.place.point(eg_cradle_dir().mul(EGGSHELL_R - EG_TH - 1.2)), intensity: o.wake_color.mul((20.0 + 90.0 * o.wake) * on * k * k), softening2: 0.02 * k * k, radius: 0.3 * k
+        })
+    }
+    if o.key.x + o.key.y + o.key.z > 0.0 {
+        wl_far_light(mut s, e.card, o.place.origin, o.key_dir, o.key, 500.0 * k)
+    }
+}

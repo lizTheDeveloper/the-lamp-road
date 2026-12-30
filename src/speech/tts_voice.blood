@@ -1,0 +1,367 @@
+/// English text-to-speech front door (`speak`, `SpeechSynth`, `SpeechVoice`, `SpeechOptions`, `Speech`).
+/// Everything is computed from text at run time: letter-to-sound rules and an exception lexicon
+/// (`tts_text`, `tts_rules`, `tts_lexicon*`), Klatt-style durations and a declination + accent
+/// pitch contour (`tts_prosody`), dominance-model coarticulation (`tts_track`) and a
+/// cascade/parallel formant synthesizer (`tts_synth`). No samples, no models.
+///
+/// ```blood
+/// let synth = bloodshot.SpeechSynth.new()
+/// let line = synth.speak("Wren, take us out.", bloodshot.SpeechVoice.captain(), radio: 0.8)
+/// // line.buffer: 48 kHz stereo; line.words[i].start_ns / end_ns for subtitles.
+/// ```
+/// Inline pronunciations use ARPAbet in braces: `Kalar{K AA1 L ER0}` speaks the phones and reports
+/// the word as `Kalar`. A `:` after a phone lengthens it (`{M AO1 TH:}`).
+namespace bloodshot
+
+/// A speaker. Frequencies are in Hz, amounts mostly `0..1`.
+pub struct SpeechVoice {
+    /// Median pitch.
+    pub pitch_hz: f32 = 110.0
+    /// Scale of accents, declination and final falls and rises (0 is a monotone).
+    pub pitch_range: f32 = 1.0
+    /// Formant scale: 1.0 an adult male tract, about 1.17 an adult female, 1.3 a small child.
+    pub tract: f32 = 1.0
+    /// Speaking-rate multiplier (above 1 is faster).
+    pub rate: f32 = 1.0
+    /// Pause-length multiplier.
+    pub pause: f32 = 1.0
+    /// Breath noise mixed into voicing.
+    pub breath: f32 = 0.05
+    /// Spectral tilt of the glottal source: 0 bright and pressed, 1 dark and soft.
+    pub tilt: f32 = 0.3
+    /// Glottal open quotient.
+    pub open: f32 = 0.6
+    pub jitter: f32 = 0.012
+    pub shimmer: f32 = 0.05
+    /// Slow natural pitch wander.
+    pub flutter: f32 = 1.0
+    /// 5 Hz tremor of pitch and level (age).
+    pub tremor: f32 = 0.0
+    /// Diplophonic roughness: alternate glottal periods differ.
+    pub rough: f32 = 0.0
+    /// Level of a second glottal source one octave down.
+    pub sub: f32 = 0.0
+    /// Ring modulation (machine colour): carrier and wet mix.
+    pub ring_hz: f32 = 0.0
+    pub ring_mix: f32 = 0.0
+    /// Offset in Hz of the fourth and fifth formants (timbre).
+    pub f4_shift: f32 = 0.0
+    /// Strength of consonant noise (bursts, frication, aspiration).
+    pub crisp: f32 = 1.0
+    /// Stereo width of the dry voice (0 mono, 1 very wide).
+    pub wide: f32 = 0.0
+    pub seed: u64 = 1
+}
+
+/// Per-line treatment.
+@derive(Copy)
+pub struct SpeechOptions {
+    /// Radio/comms colouring, 0 off to 1 full: band-pass, light saturation, faint static under the line.
+    pub radio: f32 = 0.0
+    /// Level of the static bed relative to the voice, in dB.
+    pub static_db: f32 = -34.0
+    /// The last `drift_words` words stretch and fall in pitch (0 is off).
+    pub drift_words: u32 = 0u32
+    /// How much longer the very last sound is than normal.
+    pub drift_stretch: f32 = 3.0
+    /// Pitch fall across the drift, in semitones.
+    pub drift_fall_st: f32 = 10.0
+    /// Seconds of fading hum appended after the last sound.
+    pub hum_s: f32 = 0.0
+    /// Extra speaking-rate multiplier for this line.
+    pub rate: f32 = 1.0
+    /// Extra pitch multiplier for this line.
+    pub pitch: f32 = 1.0
+}
+
+/// A spoken word's place in the buffer.
+pub struct SpeechWord {
+    pub text: str
+    pub start_ns: u64
+    pub end_ns: u64
+}
+
+/// A synthesized line: 48 kHz stereo audio and per-word timing for subtitles.
+pub struct Speech {
+    pub buffer: audio.Buffer
+    pub words: Vec<SpeechWord>
+    /// The phones spoken, for checking pronunciations (`DH AX | K AE1 P T AX N .`).
+    pub phones: str
+}
+
+pub fn Speech.duration_ns(s: Speech) -> u64 {
+    audio.frame_to_ns(s.buffer.frames(), s.buffer.sample_rate)
+}
+
+/// The calm older archive voice.
+pub fn SpeechVoice.narrator() -> SpeechVoice {
+    SpeechVoice { pitch_hz: 98.0, pitch_range: 0.85, tract: 0.98, rate: 0.93, breath: 0.07, tilt: 0.38, rough: 0.08, seed: 11 }
+}
+
+/// A commanding woman: firm, bright, little breath.
+pub fn SpeechVoice.captain() -> SpeechVoice {
+    SpeechVoice { pitch_hz: 165.0, pitch_range: 0.8, tract: 1.13, rate: 0.9, breath: 0.03, tilt: 0.16, open: 0.5, crisp: 1.15, seed: 23 }
+}
+
+/// A young woman: higher, quicker, livelier pitch, a little breath.
+pub fn SpeechVoice.pilot() -> SpeechVoice {
+    SpeechVoice { pitch_hz: 200.0, pitch_range: 1.2, tract: 1.18, rate: 0.94, breath: 0.11, tilt: 0.3, open: 0.66, f4_shift: 150.0, seed: 37 }
+}
+
+/// A dry man: narrow pitch range, slightly nasal timbre.
+pub fn SpeechVoice.engineer() -> SpeechVoice {
+    SpeechVoice { pitch_hz: 124.0, pitch_range: 0.5, tract: 1.04, rate: 1.03, breath: 0.03, tilt: 0.25, rough: 0.12, f4_shift: -180.0, seed: 41 }
+}
+
+/// An old man: slower, breathy, with tremor and a rough edge.
+pub fn SpeechVoice.diplomat() -> SpeechVoice {
+    SpeechVoice {
+        pitch_hz: 112.0, pitch_range: 0.95, tract: 1.01, rate: 0.88, pause: 1.2, breath: 0.13, tilt: 0.45
+        jitter: 0.03, shimmer: 0.10, tremor: 0.6, rough: 0.3, seed: 53
+    }
+}
+
+/// A menacing man: low, slow, cold, nearly flat.
+pub fn SpeechVoice.antagonist() -> SpeechVoice {
+    SpeechVoice {
+        pitch_hz: 80.0, pitch_range: 0.42, tract: 0.92, rate: 0.84, pause: 1.3, breath: 0.02, tilt: 0.5, open: 0.45
+        flutter: 0.4, f4_shift: -120.0, seed: 67
+    }
+}
+
+/// A machine intelligence: perfectly steady monotone with a sub-octave and a metallic ring.
+pub fn SpeechVoice.machine() -> SpeechVoice {
+    SpeechVoice {
+        pitch_hz: 138.0, pitch_range: 0.1, tract: 1.06, rate: 0.9, pause: 1.25, breath: 0.0, tilt: 0.2, jitter: 0.0
+        shimmer: 0.0, flutter: 0.0, sub: 0.45, ring_hz: 58.0, ring_mix: 0.14, seed: 79
+    }
+}
+
+/// A child of about six.
+pub fn SpeechVoice.child() -> SpeechVoice {
+    SpeechVoice { pitch_hz: 255.0, pitch_range: 1.25, tract: 1.28, rate: 0.86, breath: 0.09, tilt: 0.3, open: 0.62, seed: 83 }
+}
+
+/// The child's voice as a vast presence: slower, doubled an octave down, very wide.
+pub fn SpeechVoice.vast_child() -> SpeechVoice {
+    SpeechVoice { rate: 0.68, pause: 1.5, pitch_range: 0.9, sub: 0.85, wide: 1.0, ..SpeechVoice.child() }
+}
+
+/// Looks a preset up by name (`narrator`, `captain`, `pilot`, `engineer`, `diplomat`, `antagonist`,
+/// `machine`, `child`, `vast_child`).
+pub fn SpeechVoice.named(name: str) -> Option<SpeechVoice> {
+    if name == "narrator" { return .Some(SpeechVoice.narrator()) }
+    if name == "captain" { return .Some(SpeechVoice.captain()) }
+    if name == "pilot" { return .Some(SpeechVoice.pilot()) }
+    if name == "engineer" { return .Some(SpeechVoice.engineer()) }
+    if name == "diplomat" { return .Some(SpeechVoice.diplomat()) }
+    if name == "antagonist" { return .Some(SpeechVoice.antagonist()) }
+    if name == "machine" { return .Some(SpeechVoice.machine()) }
+    if name == "child" { return .Some(SpeechVoice.child()) }
+    if name == "vast_child" { return .Some(SpeechVoice.vast_child()) }
+    .None
+}
+
+/// Names accepted by [[SpeechVoice.named]], in cast order.
+pub fn speech_voice_names() -> Vec<str> {
+    ["narrator", "captain", "pilot", "engineer", "diplomat", "antagonist", "machine", "child", "vast_child"]
+}
+
+/// Speaks `text` in `voice` with a freshly built synthesizer. For many lines, build one
+/// `SpeechSynth` and call [[SpeechSynth.speak]].
+pub fn speak(text: str, voice: SpeechVoice) -> Speech {
+    let synth = SpeechSynth.new()
+    synth.speak(text, voice, SpeechOptions {})
+}
+
+/// Word timings and total length of a line, without synthesizing it.
+pub struct SpeechTiming {
+    pub duration_ns: u64
+    pub words: Vec<SpeechWord>
+}
+
+priv struct SpeechPlan {
+    raw: Vec<PhoneTok>
+    toks: Vec<PhoneTok>
+    spans: Vec<(u64, u64)>
+    segs: Vec<SpeechSeg>
+    frames: u64
+    words: Vec<SpeechWord>
+}
+
+/// Text to timed segments: everything `speak` does before drawing tracks and rendering.
+priv fn SpeechSynth.plan(synth: SpeechSynth, text: str, v: SpeechVoice, o: SpeechOptions) -> SpeechPlan {
+    let word_texts: Vec<str> = []
+    let raw = synth.phones(text, mut word_texts)
+    let toks = speech_time(raw, synth.table, v, o)
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(toks.len())
+    let segs = speech_segments(toks, synth.table, v, mut spans)
+    let frames = speech_total_frames(segs)
+    let words: Vec<SpeechWord> = Vec.with_capacity(word_texts.len())
+    let frame_ns: u64 = 2_000_000
+    let wi: u64 = 0
+    let i: u64 = 0
+    while i < toks.len() {
+        if toks[i].ph == PH_SIL || !toks[i].word_start {
+            i += 1
+            continue
+        }
+        let start = spans[i].0
+        let j = i
+        while j + 1 < toks.len() && !toks[j].word_end { j += 1 }
+        let end = spans[j].1
+        if wi < word_texts.len() {
+            words.push(SpeechWord { text: word_texts[wi].clone(), start_ns: start * frame_ns, end_ns: end * frame_ns })
+        }
+        wi += 1
+        i = j + 1
+    }
+    SpeechPlan { raw, toks, spans, segs, frames, words }
+}
+
+/// The exact length and word timings [[SpeechSynth.speak]] will produce for the same arguments,
+/// computed without rendering audio (tens of microseconds per line). Use it to lay out a timeline
+/// before synthesizing.
+pub fn SpeechSynth.timing(synth: SpeechSynth, text: str, v: SpeechVoice, o: SpeechOptions) -> SpeechTiming {
+    let plan = synth.plan(text, v, o)
+    SpeechTiming { duration_ns: plan.frames * 2_000_000, words: plan.words }
+}
+
+/// Length in nanoseconds of `text` spoken by `voice` with default options, without rendering it.
+/// Builds a synthesizer per call: for many lines use [[SpeechSynth.timing]].
+pub fn speech_duration_ns(text: str, voice: SpeechVoice) -> u64 {
+    let synth = SpeechSynth.new()
+    synth.timing(text, voice, SpeechOptions {}).duration_ns
+}
+
+/// Speaks `text` in voice `v`, treated per `o`.
+pub fn SpeechSynth.speak(synth: SpeechSynth, text: str, v: SpeechVoice, o: SpeechOptions) -> Speech {
+    let plan = synth.plan(text, v, o)
+    let tr = speech_tracks(plan.segs, plan.frames)
+    speech_pitch(plan.toks, plan.spans, plan.frames, v, o, mut tr)
+    let mono24 = speech_render(tr, plan.frames, v)
+    let mono = speech_upsample2(mono24)
+    speech_level(mut mono)
+    let buffer = speech_post(mono, v, o)
+    Speech { buffer, words: plan.words, phones: speech_phone_text(plan.raw) }
+}
+
+/// Space-separated phones with stress digits, `|` between words and punctuation marks at breaks.
+priv fn speech_phone_text(toks: [PhoneTok]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if i > 0 { out.push_byte(' ') }
+        out.push_str(phone_name(t.ph))
+        if phone_is_vowel(t.ph) && t.ph != PH_AX { out.push_byte('0' + t.stress) }
+        if t.long > 1.01 { out.push_byte(':') }
+        if t.word_end && i + 1 < toks.len() {
+            let mark: str = if t.brk == BRK_COMMA { " ," } else if t.brk == BRK_SEMI { " ;" } else if t.brk == BRK_DASH { " -" }
+                else if t.brk == BRK_ELLIPSIS { " ..." } else if t.brk == BRK_PERIOD { " ." } else if t.brk == BRK_EXCLAIM { " !" }
+                else if t.brk == BRK_QUESTION || t.brk == BRK_QUESTION_WH { " ?" } else { " |" }
+            out.push_str(mark)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Normalizes `x` to about -20 dBFS RMS over its active samples, with a soft ceiling near -1 dBFS.
+priv fn speech_level(mut x: Vec<f32>) {
+    let peak: f32 = 0.0
+    for i in 0..x.len() {
+        let a = x[i].abs()
+        if a > peak { peak = a }
+    }
+    if peak <= 1.0e-6 { return }
+    let gate = peak * 0.03
+    let sum: f64 = 0.0
+    let count: u64 = 0
+    for i in 0..x.len() {
+        let a = x[i]
+        if a.abs() > gate {
+            sum += (a * a).to_f64()
+            count += 1
+        }
+    }
+    if count == 0 { return }
+    let rms = std.f64.sqrt(sum / count.to_f64()).to_f32()
+    let g = 0.12 / rms
+    for elem in mut x {
+        let y = elem * g
+        // Soft knee above 0.6, asymptote 0.9.
+        let a = y.abs()
+        elem = if a <= 0.6 { y } else {
+            let over = (a - 0.6) / 0.3
+            let lim = 0.6 + 0.3 * audio.tanh7(over)
+            if y < 0.0 { -lim } else { lim }
+        }
+    }
+}
+
+/// Applies width and radio colouring and returns the stereo buffer.
+priv fn speech_post(mono: [f32], v: SpeechVoice, o: SpeechOptions) -> audio.Buffer {
+    let n = mono.len()
+    let buf = audio.Buffer.silent(audio.SR, n)
+    let radio = audio.clamp_f32(o.radio, 0.0, 1.0)
+    let wide = audio.clamp_f32(v.wide, 0.0, 1.0)
+    if radio <= 0.0 {
+        if wide <= 0.0 {
+            for i in 0..n {
+                buf.samples[i * 2] = mono[i]
+                buf.samples[i * 2 + 1] = mono[i]
+            }
+        } else {
+            // Complementary combs: the sides differ, the mono sum stays the dry voice.
+            let d1: u64 = 431
+            let d2: u64 = 811
+            let a = 0.55 * wide
+            let b = 0.35 * wide
+            // The echoes can stack on a peak: trim so the sides keep the dry voice's headroom.
+            let trim = 1.0 / (1.0 + 0.3 * wide)
+            for i in 0..n {
+                let e1 = if i >= d1 { mono[i - d1] } else { 0.0 }
+                let e2 = if i >= d2 { mono[i - d2] } else { 0.0 }
+                buf.samples[i * 2] = (mono[i] + a * e1 - b * e2) * trim
+                buf.samples[i * 2 + 1] = (mono[i] - a * e1 + b * e2) * trim
+            }
+        }
+        return buf
+    }
+    // Radio: 330 Hz - 3.1 kHz band, drive into a soft clipper, static bed that fades with the line.
+    let hp1 = audio.CytomicSvf.new(330.0, 0.71)
+    let hp2 = audio.CytomicSvf.new(260.0, 0.6)
+    let lp1 = audio.CytomicSvf.new(3100.0, 0.9)
+    let lp2 = audio.CytomicSvf.new(3400.0, 0.6)
+    let n_hp = audio.CytomicSvf.new(700.0, 0.7)
+    let n_lp = audio.CytomicSvf.new(2800.0, 0.7)
+    let drive = 1.0 + 5.0 * radio
+    let rng: u32 = 0x9E3779B9u32 ^ ((v.seed & 0xFFFFu64).to_u32() << 3)
+    let static_lin = audio.db_to_lin(o.static_db) * 0.12 * radio
+    let fade: u64 = 2400
+    for i in 0..n {
+        let x = mono[i]
+        let (_l1, h1) = hp1.step_lp_hp(x)
+        let (_l2, h2) = hp2.step_lp_hp(h1)
+        let (l3, _h3) = lp1.step_lp_hp(h2)
+        let (l4, _h4) = lp2.step_lp_hp(l3)
+        let sat = audio.tanh7(l4 * drive) / drive * 2.1
+        let wet = x + (sat - x) * radio
+        let nz = speech_noise(mut rng)
+        let (_nl, nh) = n_hp.step_lp_hp(nz)
+        let (nl2, _nh2) = n_lp.step_lp_hp(nh)
+        let env: f32 = if i < fade { i.to_f32() / fade.to_f32() } else if n - i < fade { (n - i).to_f32() / fade.to_f32() } else { 1.0 }
+        let y = wet + nl2 * static_lin * env * 3.0
+        buf.samples[i * 2] = y
+        buf.samples[i * 2 + 1] = y
+    }
+    buf
+}
+
+/// Radio/comms colouring for any mono-compatible buffer (both channels are replaced by the
+/// coloured mono sum): `amount` 0..1.
+pub fn speech_radio(src: audio.Buffer, amount: f32) -> audio.Buffer {
+    let n = src.frames()
+    let mono: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n { mono[i] = (src.samples[i * 2] + src.samples[i * 2 + 1]) * 0.5 }
+    speech_post(mono, SpeechVoice {}, SpeechOptions { radio: amount })
+}

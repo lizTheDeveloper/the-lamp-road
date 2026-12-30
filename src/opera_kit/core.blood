@@ -1,0 +1,155 @@
+/// Opera kit · shared helpers: seeded hashes, small maths, mesh pieces.
+/// Everything here is pure; no global state.
+namespace bloodshot.opera_kit
+
+pub const TAU: f32 = 6.2831853
+pub const PI: f32 = 3.14159265
+
+@inline pub fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+pub fn mix64(seed: u64) -> u64 {
+    let z0 = seed.wrapping_add(0x9E37_79B9_7F4A_7C15u64)
+    let z1 = (z0 ^ (z0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64)
+    let z2 = (z1 ^ (z1 >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64)
+    z2 ^ (z2 >> 31)
+}
+
+/// Uniform in [0, 1) from (seed, index, channel).
+pub fn rnd(seed: u64, i: u64, k: u64) -> f32 {
+    let a = seed.wrapping_mul(0x1000_0000_01B3u64)
+    let b = i.wrapping_mul(0xA076_1D64_78BD_642Fu64)
+    let c = k.wrapping_mul(0xE703_7ED1_A0B4_28DBu64)
+    (mix64(a ^ b ^ c) >> 40).to_f32() * (1.0 / 16777216.0)
+}
+
+/// Uniform in [-1, 1).
+@inline pub fn sgn(seed: u64, i: u64, k: u64) -> f32 { rnd(seed, i, k) * 2.0 - 1.0 }
+
+/// Uniform in [lo, hi).
+@inline pub fn rng(seed: u64, i: u64, k: u64, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * rnd(seed, i, k) }
+
+@inline pub fn sat(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+@inline pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn step01(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = sat((x - lo) / (hi - lo))
+    t * t * (3.0 - 2.0 * t)
+}
+@inline pub fn vmix(a: bloodshot.V3, b: bloodshot.V3, t: f32) -> bloodshot.V3 { a.add(b.sub(a).mul(t)) }
+@inline pub fn vmul(a: bloodshot.V3, b: bloodshot.V3) -> bloodshot.V3 { v(a.x * b.x, a.y * b.y, a.z * b.z) }
+
+/// A uniformly random unit vector.
+pub fn rnd_dir(seed: u64, i: u64, k: u64) -> bloodshot.V3 {
+    let y = sgn(seed, i, k)
+    let ph = TAU * rnd(seed, i, k + 1u64)
+    let r = std.f32.sqrt(std.num.max<f32>(0.0, 1.0 - y * y))
+    v(r * std.f32.cos(ph), y, r * std.f32.sin(ph))
+}
+
+/// Rotate `p` about the X axis, then the Y axis.
+pub fn rot_xy(p: bloodshot.V3, ax: f32, ay: f32) -> bloodshot.V3 {
+    let cx = std.f32.cos(ax)
+    let sx = std.f32.sin(ax)
+    let y1 = p.y * cx - p.z * sx
+    let z1 = p.y * sx + p.z * cx
+    let cy = std.f32.cos(ay)
+    let sy = std.f32.sin(ay)
+    v(p.x * cy + z1 * sy, y1, -p.x * sy + z1 * cy)
+}
+
+/// A pure emitter: black body, `e` radiance.
+pub fn glow(e: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), roughness: 1.0, emission: e }
+}
+
+/// A UV sphere of radius 1 with equirectangular UVs: u = longitude / TAU, v = 1 at the
+/// north pole. Direction for (lon, lat) is (cos lat cos lon, sin lat, cos lat sin lon).
+/// `inward` flips the winding and normals so it reads from inside (a dome).
+pub fn uv_sphere(lon_segs: u64, lat_segs: u64, inward: bool) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for j in 0u64..(lat_segs + 1u64) {
+        let vv = j.to_f32() / lat_segs.to_f32()
+        let lat = (vv - 0.5) * PI
+        for i in 0u64..(lon_segs + 1u64) {
+            let uu = i.to_f32() / lon_segs.to_f32()
+            let lon = uu * TAU
+            let d = v(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), std.f32.cos(lat) * std.f32.sin(lon))
+            m.vertex(d, if inward { d.mul(-1.0) } else { d }, uu, vv)
+        }
+    }
+    let row = lon_segs + 1u64
+    for j in 0u64..lat_segs {
+        for i in 0u64..lon_segs {
+            let a = j * row + i
+            let b = a + 1u64
+            let c = a + row
+            let d = c + 1u64
+            if inward {
+                m.triangle(a, b, c)
+                m.triangle(b, d, c)
+            } else {
+                m.triangle(a, c, b)
+                m.triangle(b, c, d)
+            }
+        }
+    }
+    m
+}
+
+/// The kit's shared path-trace settings, so every element is judged under the same sampler.
+/// 16 spp, 3 bounces, 2 denoise passes: about 16 ms of trace at 960x540 on an empty sky.
+pub fn kit_trace(env: bloodshot.Environment3D) -> bloodshot.Trace3D {
+    bloodshot.Trace3D {
+        spp: 16u32, bounces: 3u32, sample_key: .Some(4242u64)
+        denoise_passes: 2u32, coverage_filter: 0.6, firefly_limit: 6.0
+        environment: v(0.0, 0.0, 0.0), exposure: 1.0, hdri: env
+    }
+}
+
+/// The kit's shared grade: soft bloom, a little contrast, vignette. `spikes` adds aperture
+/// star spikes on very bright points (0 = none; 0.02..0.06 reads as lamps and suns).
+pub fn kit_grade(spikes: f32) -> bloodshot.gpu.CinemaGrade {
+    bloodshot.gpu.CinemaGrade {
+        log_contrast: 1.06, bloom_threshold: 1.0, bloom_intensity: 0.16
+        bloom_radius_px: 20.0, vignette: 0.28, star_intensity: spikes
+    }
+}
+
+/// A soft ball of light for `Material3D.medium`: emission density falls from 1 at the centre
+/// to 0 at the face of the box, as (1 - r^2)^power. Use `halo_material` to draw it.
+pub fn build_halo_volume(mut g: bloodshot.Geometry3D, power: f32) -> bloodshot.VolId fails { bloodshot.Error } {
+    let n = 40u32
+    let vol = bloodshot.Vol3D.new(n, n, n)?
+    for z in 0u32..n {
+        for y in 0u32..n {
+            for x in 0u32..n {
+                let fx = (x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fy = (y.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fz = (z.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let r2 = fx * fx + fy * fy + fz * fz
+                let d = if r2 < 1.0 { std.f32.pow(1.0 - r2, power) } else { 0.0 }
+                vol.set(x, y, z, 0.0, 0.0, d, 1.0)
+            }
+        }
+    }
+    g.volume(vol, bloodshot.VolFormat3D.Rgba16Float)?
+}
+
+/// A unit cube (-1..1) for volumes: 12 triangles, so the tracer takes its fast path.
+pub fn volume_box() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-1.0, -1.0, -1.0), v(1.0, 1.0, 1.0), 1.0)
+    m
+}
+
+/// Material for a glow volume drawn on `volume_box()` scaled to the halo radius: `radiance` is
+/// roughly what you see looking through the centre. No surface, no shadow, stars show through.
+pub fn halo_material(vol: bloodshot.VolId, radiance: bloodshot.V3, radius: f32) -> bloodshot.Material3D {
+    let m = std.num.max<f32>(1.0e-4, std.num.max<f32>(radiance.x, std.num.max<f32>(radiance.y, radiance.z)))
+    bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), ior: 1.0, transmission: 1.0
+        medium: bloodshot.Medium3D {
+            volume: vol, half_extent: v(1.0, 1.0, 1.0), majorant: 5.0 / radius
+            emit_color: radiance.mul(1.0 / m), emit_scale: m / radius
+        }
+    }
+}

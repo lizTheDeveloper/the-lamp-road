@@ -1,0 +1,319 @@
+/// Opera kit · the Furnace: a black hole with a lensed accretion disk.
+///
+/// Lengths are in shadow radii (the black disc has radius 1). The disk lies in the local XZ
+/// plane as five overlapping rings of fire, each cut into sectors so it can turn at its own
+/// rate (inner fastest) and carry Doppler brightening on the approaching side. Gravity's
+/// bending of the far side up and over the black is faked with camera-facing arcs built from
+/// the same fire, plus a thin photon ring hugging the shadow. The fire is flat HDR ink (no
+/// light sampling, so it is cheap and noise-free); two warm point lights stand in for its glow.
+namespace bloodshot.opera_kit
+
+priv const FURNACE_RINGS: u64 = 5u64
+priv const FURNACE_SECTORS: u64 = 48u64
+priv const FURNACE_RA: [f32; 5] = [1.32, 1.95, 2.9, 4.3, 6.3]
+priv const FURNACE_RB: [f32; 5] = [2.15, 3.2, 4.8, 7.2, 11.5]
+/// Radiance scale per ring, inner to outer.
+priv const FURNACE_GAIN: [f32; 5] = [5.5, 1.9, 0.66, 0.27, 0.12]
+/// Turn rate per ring, radians per second at `spin` 1.
+priv const FURNACE_RATE: [f32; 5] = [0.42, 0.24, 0.13, 0.07, 0.035]
+
+@derive(Copy)
+pub struct Furnace {
+    /// First sector mesh of each ring; sectors follow consecutively.
+    priv sector0: [bloodshot.MeshId; 5]
+    priv fire: [bloodshot.Map3D; 5]
+    priv veil: [bloodshot.Map3D; 5]
+    priv arc_top: bloodshot.MeshId
+    priv arc_bottom: bloodshot.MeshId
+    priv arc_fire: bloodshot.Map3D
+    priv arc_veil: bloodshot.Map3D
+    priv photon: bloodshot.MeshId
+    priv photon_under: bloodshot.MeshId
+    priv shadow: bloodshot.MeshId
+    priv ball: bloodshot.MeshId
+}
+
+/// Black-body-ish fire ramp: 0 = white-gold inner edge, 1 = deep red outer edge.
+priv fn furnace_ramp(x: f32) -> bloodshot.V3 {
+    let hot = v(1.0, 0.90, 0.66)
+    let gold = v(1.0, 0.56, 0.13)
+    let orange = v(0.92, 0.22, 0.03)
+    let red = v(0.42, 0.035, 0.008)
+    if x < 0.25 { return vmix(hot, gold, x / 0.25) }
+    if x < 0.6 { return vmix(gold, orange, (x - 0.25) / 0.35) }
+    vmix(orange, red, sat((x - 0.6) / 0.4))
+}
+
+priv fn fnoise(seed: u32, p: bloodshot.V3, oct: u32) -> f32 {
+    bloodshot.Noise { seed }.fbm3(p.x, p.y, p.z, oct)
+}
+
+/// Streaky fire in [0, 1] at disk angle `a` and radius `r`: long trailing spirals with clumps.
+priv fn furnace_streaks(seed: u32, a: f32, r: f32) -> f32 {
+    let lr = std.f64.ln(r.to_f64()).to_f32()
+    let a1 = a + 2.2 * lr
+    let s1 = fnoise(seed, v(std.f32.cos(a1) * 1.6, std.f32.sin(a1) * 1.6, r * 7.0), 5u32)
+    let a2 = a + 3.0 * lr
+    let s2 = fnoise(seed + 7u32, v(std.f32.cos(a2) * 5.0, std.f32.sin(a2) * 5.0, r * 16.0), 4u32)
+    let rid = 1.0 - (s1 * 1.9).abs()
+    let lanes = if rid < 0.0 { 0.0 } else { rid }
+    sat(0.30 + 0.75 * lanes * lanes + 0.55 * s2 + 0.25 * s1)
+}
+
+@derive(Copy)
+priv struct FurnaceRingKernel {
+    priv w: u32
+    priv h: u32
+    priv seed: u32
+    priv ra: f32
+    priv rb: f32
+    priv r_in: f32
+    priv r_out: f32
+    priv last: bool
+    /// How see-through the ring is at its thinnest, 0 = solid.
+    priv thin: f32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for FurnaceRingKernel {
+    fn eval(k: FurnaceRingKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let a = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        // Image row 0 is v = 1 (outer edge).
+        let vv = 1.0 - (y.to_f32() + 0.5) / k.h.to_f32()
+        let r = k.ra + (k.rb - k.ra) * vv
+        let st = furnace_streaks(k.seed, a, r)
+        let x01 = sat((r - k.r_in) / (k.r_out - k.r_in))
+        let heat = std.f32.pow(x01, 0.42)
+        let c = furnace_ramp(sat(heat * 1.05 + 0.30 * (0.6 - st)))
+        // Within one ring the radiance falls from its inner to its outer edge.
+        let fall = 1.0 / (1.0 + 2.2 * vv * vv)
+        let lum = (0.06 + 1.05 * st * st * st) * fall
+        // Veil: soft edges so neighbouring rings melt together; ragged and thinning outward.
+        let e_in = step01(0.0, 0.22, vv)
+        let e_out = 1.0 - step01(if k.last { 0.35 } else { 0.70 }, 1.0, vv + (if k.last { 0.30 * (1.0 - st) } else { 0.0 }))
+        let gaps = (1.0 - k.thin) + k.thin * step01(0.22, 0.66, st + 0.2 * (1.0 - x01))
+        bloodshot.Rgba2D { r: c.x * lum, g: c.y * lum, b: c.z * lum, a: sat(e_in * e_out * gaps) }
+    }
+}
+
+@derive(Copy)
+priv struct FurnaceArcKernel {
+    priv w: u32
+    priv h: u32
+    priv seed: u32
+}
+
+priv const FURNACE_ARC_IN: f32 = 0.55
+priv const FURNACE_ARC_OUT: f32 = 2.3
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for FurnaceArcKernel {
+    fn eval(k: FurnaceArcKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let phi = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let vv = 1.0 - (y.to_f32() + 0.5) / k.h.to_f32()
+        let rho = FURNACE_ARC_IN + (FURNACE_ARC_OUT - FURNACE_ARC_IN) * vv
+        let sn = std.f32.sin(phi).abs()
+        // How far out the bent image of the far side reaches: tall over the poles, flowing
+        // into the disk at the sides.
+        let reach = 1.50 + 0.42 * std.f32.pow(sn, 1.2)
+        let st = furnace_streaks(k.seed, phi, rho * 1.4 + 3.0)
+        let x01 = sat((rho - 0.98) / (reach - 0.98))
+        let c = furnace_ramp(sat(0.02 + 0.80 * x01 + 0.25 * (0.6 - st)))
+        // Doppler: the left limb comes toward the camera.
+        let dop = 1.0 - 0.45 * std.f32.cos(phi)
+        let lum = (0.12 + 0.95 * st * st * st) * (1.0 - 0.80 * x01) * dop
+        let a = (1.0 - step01(0.45, 1.0, x01 + 0.25 * (1.0 - st))) * (0.85 + 0.15 * st) * step01(0.0, 0.06, vv)
+        bloodshot.Rgba2D { r: c.x * lum, g: c.y * lum, b: c.z * lum, a: sat(a) }
+    }
+}
+
+priv fn furnace_clamp_v(m: bloodshot.Map3D) -> bloodshot.Map3D { bloodshot.Map3D { wrap_v: .Clamp, ..m } }
+
+/// Opaque, lightless black: no diffuse, no highlight.
+priv fn furnace_black() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), roughness: 1.0, specular_weight: 0.0 }
+}
+
+/// A flat annular sector in the XZ plane, angle [a0, a1], radius [ra, rb]; u = angle / TAU,
+/// v = 0 at ra and 1 at rb.
+priv fn furnace_sector(a0: f32, a1: f32, ra: f32, rb: f32, y: f32, steps: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let rs = 3u64
+    for i in 0u64..(steps + 1u64) {
+        let a = a0 + (a1 - a0) * i.to_f32() / steps.to_f32()
+        for j in 0u64..(rs + 1u64) {
+            let vv = j.to_f32() / rs.to_f32()
+            let r = ra + (rb - ra) * vv
+            m.vertex(v(r * std.f32.cos(a), y, r * std.f32.sin(a)), v(0.0, 1.0, 0.0), a / TAU, vv)
+        }
+    }
+    let row = rs + 1u64
+    for i in 0u64..steps {
+        for j in 0u64..rs {
+            let p = i * row + j
+            m.triangle(p, p + 1u64, p + row)
+            m.triangle(p + 1u64, p + row + 1u64, p + row)
+        }
+    }
+    m
+}
+
+/// Half of a camera-facing annulus in the XY plane (z = 0): angles [a0, a1] measured from +X
+/// toward +Y; u = angle / TAU, v = 0 at `r0` and 1 at `r1`.
+priv fn furnace_arc(a0: f32, a1: f32, r0: f32, r1: f32, steps: u64, rs: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0u64..(steps + 1u64) {
+        let a = a0 + (a1 - a0) * i.to_f32() / steps.to_f32()
+        for j in 0u64..(rs + 1u64) {
+            let vv = j.to_f32() / rs.to_f32()
+            let r = r0 + (r1 - r0) * vv
+            m.vertex(v(r * std.f32.cos(a), r * std.f32.sin(a), 0.0), v(0.0, 0.0, 1.0), a / TAU, vv)
+        }
+    }
+    let row = rs + 1u64
+    for i in 0u64..steps {
+        for j in 0u64..rs {
+            let p = i * row + j
+            m.triangle(p, p + row, p + 1u64)
+            m.triangle(p + 1u64, p + row, p + row + 1u64)
+        }
+    }
+    m
+}
+
+/// Bake the Furnace: eight ring textures, the arc texture and the sector meshes.
+pub fn build_furnace(mut g: bloodshot.Geometry3D, seed: u64) -> Furnace needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let sd = (seed & 0xFFFFu64).to_u32() * 17u32 + 3u32
+    let ball = g.add(uv_sphere(48u64, 24u64, false))
+    let sector0 = [ball, ball, ball, ball, ball]
+    let fire = [bloodshot.Map3D {}, bloodshot.Map3D {}, bloodshot.Map3D {}, bloodshot.Map3D {}, bloodshot.Map3D {}]
+    let veil = [bloodshot.Map3D {}, bloodshot.Map3D {}, bloodshot.Map3D {}, bloodshot.Map3D {}, bloodshot.Map3D {}]
+    for k in 0u64..FURNACE_RINGS {
+        let w = 2048u32
+        let h = 256u32
+        let img = bloodshot.Color2D.bake_par(w, h, FurnaceRingKernel {
+            w, h, seed: sd + k.to_u32() * 101u32, ra: FURNACE_RA[k], rb: FURNACE_RB[k]
+            r_in: FURNACE_RA[0], r_out: 8.5, last: k == FURNACE_RINGS - 1u64
+            thin: if k == 0u64 { 0.04 } else if k == 1u64 { 0.12 } else if k == 2u64 { 0.45 } else if k == 3u64 { 0.75 } else { 0.97 }
+        })
+        veil[k] = furnace_clamp_v(img.channel(3u32).upload_linear(mut g)?)
+        fire[k] = furnace_clamp_v(img.upload_srgb(mut g)?)
+        for j in 0u64..FURNACE_SECTORS {
+            let a0 = TAU * j.to_f32() / FURNACE_SECTORS.to_f32()
+            let a1 = TAU * (j + 1u64).to_f32() / FURNACE_SECTORS.to_f32()
+            let id = g.add(furnace_sector(a0, a1, FURNACE_RA[k], FURNACE_RB[k], 0.003 * k.to_f32(), 3u64))
+            if j == 0u64 { sector0[k] = id }
+        }
+    }
+    let aw = 2048u32
+    let ah = 512u32
+    let arc = bloodshot.Color2D.bake_par(aw, ah, FurnaceArcKernel { w: aw, h: ah, seed: sd + 900u32 })
+    let arc_veil = furnace_clamp_v(arc.channel(3u32).upload_linear(mut g)?)
+    let arc_fire = furnace_clamp_v(arc.upload_srgb(mut g)?)
+    Furnace {
+        sector0, fire, veil
+        arc_top: g.add(furnace_arc(0.0, PI, FURNACE_ARC_IN, FURNACE_ARC_OUT, 96u64, 6u64))
+        arc_bottom: g.add(furnace_arc(PI, TAU, FURNACE_ARC_IN, FURNACE_ARC_OUT, 96u64, 6u64))
+        arc_fire, arc_veil
+        photon: g.add(furnace_arc(0.0, PI, 0.985, 1.07, 96u64, 1u64))
+        photon_under: g.add(furnace_arc(PI, TAU, 0.985, 1.07, 96u64, 1u64))
+        shadow: g.add(furnace_arc(0.0, TAU, 0.0, 1.0, 96u64, 1u64))
+        ball
+    }
+}
+
+/// Per-frame controls for the Furnace.
+pub struct FurnaceParams {
+    /// Centre, orientation and size: local +Y is the disk's axis; uniform scale = shadow radius.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Camera position (open shutter). The lensed arcs, photon ring and Doppler face it.
+    pub eye: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 2.0, z: 20.0 }
+    /// Overall radiance. 1 blooms at the inner edge without losing the streaks.
+    pub brightness: f32 = 1.0
+    /// Multiplier on the rings' turn rates (inner 0.42 rad/s down to 0.07 at 1).
+    pub spin: f32 = 1.0
+    /// Strength of the Doppler brightening of the approaching (camera-left) side, 0..1.
+    pub doppler: f32 = 0.55
+    /// Tint on all the fire (white = as baked). Use it to cool or redden the disk.
+    pub tint: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Warm light the fire throws on nearby objects (two soft point lights over the poles).
+    /// 1 gives about 14 units of irradiance one shadow radius from a pole; 0 = none.
+    pub light: f32 = 1.0
+}
+
+/// Flat unlit colour (HDR allowed, so it blooms) that costs no light sampling.
+priv fn furnace_ink(e: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 1.0, print_color: e, print_mix: 1.0, specular_weight: 0.0, shadow_group: 9u8 }
+}
+
+priv fn furnace_fire(map: bloodshot.Map3D, veil: bloodshot.Map3D, e: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 1.0, print_color: e, print_mix: 1.0, albedo_map: map, alpha_map: veil, specular_weight: 0.0, shadow_group: 9u8 }
+}
+
+/// Draw the Furnace at time `t` seconds: black disc, five turning rings of fire (240
+/// instances), the lensed arcs over and under the shadow, and the photon ring.
+pub fn draw_furnace(mut s: bloodshot.Scene3D, t: f32, f: Furnace, o: FurnaceParams) {
+    let c = o.place.origin
+    let n = o.place.y.unit()
+    let rs = o.place.y.length()
+    let to_eye = o.eye.sub(c)
+    let dist = to_eye.length()
+    if !(dist > 1.0e-6) { return }
+    let z = to_eye.mul(1.0 / dist)
+    // Camera-facing frame: up is the disk axis projected on the view plane.
+    let up_raw = n.sub(z.mul(n.dot(z)))
+    let up = if up_raw.length() > 1.0e-4 { up_raw.unit() } else { o.place.x.unit() }
+    let right = up.cross(z).unit()
+    let sin_el = n.dot(z)
+    let el = sin_el.abs()
+    let b = o.brightness
+    // Rings.
+    for k in 0u64..FURNACE_RINGS {
+        let ang = FURNACE_RATE[k] * o.spin * t + 1.3 * k.to_f32()
+        // Positive turn about +Y in a right-handed frame takes +Z toward +X.
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        let lx = o.place.x.mul(ca).add(o.place.z.mul(-sa))
+        let lz = o.place.x.mul(sa).add(o.place.z.mul(ca))
+        let xf = bloodshot.Transform3D { x: lx, y: o.place.y, z: lz, origin: c }
+        for j in 0u64..FURNACE_SECTORS {
+            let am = TAU * (j.to_f32() + 0.5) / FURNACE_SECTORS.to_f32()
+            let dir = lx.mul(std.f32.cos(am)).add(lz.mul(std.f32.sin(am))).unit()
+            let dop = 1.0 - o.doppler * dir.dot(right)
+            let e = o.tint.mul(FURNACE_GAIN[k] * b * dop)
+            s.instance(bloodshot.MeshId { index: f.sector0[k].index + j.to_u32() }, xf, furnace_fire(f.fire[k], f.veil[k], e))
+        }
+    }
+    // Lensed image of the far side: taller on the side we look down on, squeezed on the other.
+    // (Looking straight down the axis both halves relax into one even ring.)
+    let lean = el * (1.0 - el) * 1.6
+    let top = 1.0 + 0.85 * lean
+    let bot = 1.0 / (1.0 + 1.3 * lean)
+    let s_up = if sin_el >= 0.0 { top } else { bot }
+    let s_dn = if sin_el >= 0.0 { bot } else { top }
+    let arc_e = o.tint.mul(4.2 * b)
+    let pole = step01(0.55, 0.92, el)
+    let hide_arc = 1.0 - 0.6 * sat(el * 5.0) * (1.0 - pole)
+    let face = c.add(z.mul(0.004 * rs))
+    s.instance(f.arc_top, bloodshot.Transform3D { x: right.mul(rs), y: up.mul(rs * s_up), z: z.mul(rs), origin: face },
+        furnace_fire(f.arc_fire, f.arc_veil, arc_e.mul(if sin_el >= 0.0 { 1.0 } else { 0.75 * hide_arc })))
+    s.instance(f.arc_bottom, bloodshot.Transform3D { x: right.mul(rs), y: up.mul(rs * s_dn), z: z.mul(rs), origin: face },
+        furnace_fire(f.arc_fire, f.arc_veil, arc_e.mul(if sin_el >= 0.0 { 0.75 * hide_arc } else { 1.0 })))
+    // The shadow itself, and the photon ring around it.
+    let front = c.add(z.mul(0.012 * rs))
+    s.instance(f.shadow, bloodshot.Transform3D { x: right.mul(rs), y: up.mul(rs), z: z.mul(rs), origin: front }, furnace_black())
+    s.instance(f.ball, bloodshot.Transform3D { x: o.place.x.unit().mul(0.97 * rs), y: n.mul(0.97 * rs), z: o.place.z.unit().mul(0.97 * rs), origin: c }, furnace_black())
+    // The half of the ring and arc on the far side of the disk plane is seen through the
+    // near side of the disk, so it dims as we rise above the plane.
+    let hide = 1.0 - sat(el * 6.0) * (1.0 - pole)
+    let ring_xf = bloodshot.Transform3D { x: right.mul(rs), y: up.mul(rs), z: z.mul(rs), origin: c.add(z.mul(0.02 * rs)) }
+    let ring_up = if sin_el >= 0.0 { 1.0 } else { hide }
+    let ring_dn = if sin_el >= 0.0 { hide } else { 1.0 }
+    if ring_up > 0.3 { s.instance(f.photon, ring_xf, furnace_ink(o.tint.mul(7.0 * b * ring_up))) }
+    if ring_dn > 0.3 { s.instance(f.photon_under, ring_xf, furnace_ink(o.tint.mul(7.0 * b * ring_dn))) }
+    // The fire is drawn as flat ink, which is cheap but casts no light, so two warm point
+    // lights over the poles stand in for it.
+    if o.light > 0.0 {
+        let li = vmul(o.tint, v(1.0, 0.62, 0.28)).mul(o.light * b * 14.0 * rs * rs)
+        s.point_light(f.photon, bloodshot.PointLight3D { position: c.add(n.mul(1.5 * rs)), intensity: li, softening2: 0.5 * rs * rs, radius: 1.2 * rs, ignore: 9u8 })
+        s.point_light(f.photon, bloodshot.PointLight3D { position: c.sub(n.mul(1.5 * rs)), intensity: li, softening2: 0.5 * rs * rs, radius: 1.2 * rs, ignore: 9u8 })
+    }
+}

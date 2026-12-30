@@ -1,0 +1,149 @@
+/// The story as data. `parse_script` reads the line format `story.blood` carries (and STORY.md's
+/// own scene sections, which are the same lines under Markdown headings):
+///
+///     TITLE THE LAMP ROAD
+///     ACT I — THE FOURTH STAR                 (or `### ACT I — ...`)
+///     SCENE a1s2_linden 54 kind=linden cut    (or `#### a1s2_linden — 54 s`)
+///     [8 s of the plunge before the first word]
+///     NARRATOR: One year earlier.
+///     TAM [recording; bright, out of breath]: Wren! It's me.
+///
+/// A scene line is `id`, a target length in seconds, then optional `kind=<visual scene>` (default:
+/// the id after its `a1s2_` prefix) and `cut` (enter on a hard cut; default is a dip through black).
+/// A bracket line is a direction: the first `<number> s` in it is a silence of that many seconds.
+/// `SPEAKER [delivery note]: text` is a spoken line; the speaker is upper case. Anything else is ignored.
+namespace bloodshot.opera
+
+/// One entry of a scene's script, in order: a spoken line, or a timed silence when `speaker` is empty.
+pub struct ScriptItem {
+    pub speaker: str = ""
+    pub note: str = ""
+    pub text: str = ""
+    pub pause_s: f32 = 0.0
+}
+
+pub struct ScriptScene {
+    pub id: str
+    pub kind: str
+    /// Index into `Script.acts`.
+    pub act: u64
+    pub target_s: f32
+    pub cut_in: bool = false
+    pub items: Vec<ScriptItem> = []
+}
+
+pub struct Script {
+    pub title: str = ""
+    pub acts: Vec<str> = []
+    pub scenes: Vec<ScriptScene> = []
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The first number in `s` that is followed by ` s` (seconds), or 0.
+priv fn seconds_in(s: str) -> f32 {
+    let i: u64 = 0
+    while i < s.len {
+        if !is_digit(s.byte(i)) { i += 1; continue }
+        let j = i
+        while j < s.len && (is_digit(s.byte(j)) || s.byte(j) == '.') { j += 1 }
+        let unit = j + 1 < s.len && s.byte(j) == ' ' && s.byte(j + 1) == 's' && (j + 2 == s.len || !(s.byte(j + 2) >= 'a' && s.byte(j + 2) <= 'z'))
+        if unit {
+            let v = try { std.num.parse_f64(s[i..j].clone())? } catch { std.Malformed { .. } => 0.0 }
+            return v.to_f32()
+        }
+        i = j
+    }
+    0.0
+}
+
+/// `a1s2_linden` -> `linden`; an id with no act/scene prefix is its own kind.
+priv fn kind_of(id: str) -> str {
+    for i in 0..id.len {
+        if id.byte(i) == '_' && i >= 2 && id.byte(0) == 'a' && is_digit(id.byte(1)) { return id[(i + 1)..id.len].clone() }
+    }
+    id.clone()
+}
+
+priv fn scene_line(body: str, act: u64) -> Option<ScriptScene> {
+    let id = ""
+    let kind = ""
+    let target: f32 = 0.0
+    let cut = false
+    for raw in body.split(" ") {
+        let tok = raw.trim()
+        if tok.len == 0 || tok == "—" || tok == "-" || tok == "s" { continue }
+        if id.len == 0 { id = tok.clone(); continue }
+        if tok.starts_with("kind=") { kind = tok[5..tok.len].clone(); continue }
+        if tok == "cut" { cut = true; continue }
+        if is_digit(tok.byte(0)) && target == 0.0 {
+            let v = try { std.num.parse_f64(tok)? } catch { std.Malformed { .. } => 0.0 }
+            target = v.to_f32()
+        }
+    }
+    if id.len == 0 { return .None }
+    if kind.len == 0 { kind = kind_of(id) }
+    .Some(ScriptScene { id, kind, act, target_s: target, cut_in: cut })
+}
+
+/// `SPEAKER [note]: text`, when the part before the colon is an upper-case name.
+priv fn spoken_line(line: str) -> Option<ScriptItem> {
+    let colon = try { line.find(":")? } catch { NotFound { .. } => return .None }
+    let head = line[0..colon].trim()
+    let name = head.clone()
+    let note = ""
+    if head.ends_with("]") {
+        let open = try { head.find("[")? } catch { NotFound { .. } => return .None }
+        name = head[0..open].trim()
+        note = head[(open + 1)..(head.len - 1)].clone()
+    }
+    if name.len == 0 { return .None }
+    for i in 0..name.len {
+        let b = name.byte(i)
+        if !(b >= 'A' && b <= 'Z') { return .None }
+    }
+    let text = line[(colon + 1)..line.len].trim()
+    if text.len == 0 { return .None }
+    .Some(ScriptItem { speaker: name, note, text })
+}
+
+pub fn parse_script(text: str) -> Script {
+    let out = Script {}
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len == 0 || line.starts_with("```") { continue }
+        let body = line.clone()
+        let hashes: u64 = 0
+        while hashes < line.len && line.byte(hashes) == '#' { hashes += 1 }
+        if hashes > 0 { body = line[hashes..line.len].trim() }
+        if body.starts_with("TITLE ") && out.title.len == 0 { out.title = body[6..body.len].trim(); continue }
+        if body.starts_with("ACT ") && (hashes > 0 || !body.contains(":")) {
+            out.acts.push(body.clone())
+            continue
+        }
+        if hashes == 4 || body.starts_with("SCENE ") {
+            if out.acts.is_empty() { out.acts.push("") }
+            let rest = if body.starts_with("SCENE ") { body[6..body.len].clone() } else { body.clone() }
+            if scene_line(rest, out.acts.len() - 1) is .Some(sc) { out.scenes.push(sc) }
+            continue
+        }
+        if hashes > 0 || out.scenes.is_empty() { continue }
+        let last = out.scenes.len() - 1
+        if line.starts_with("[") {
+            let end = if line.ends_with("]") { line.len - 1 } else { line.len }
+            let note = line[1..end].clone()
+            out.scenes[last].items.push(ScriptItem { pause_s: seconds_in(note), note })
+            continue
+        }
+        if spoken_line(line) is .Some(item) { out.scenes[last].items.push(item) }
+    }
+    out
+}
+
+/// The first `n` scenes only (0 keeps all): a short build for iteration and for the gates.
+pub fn Script.head(move s: Script, n: u64) -> Script {
+    if n == 0 || n >= s.scenes.len() { return s }
+    let scenes: Vec<ScriptScene> = []
+    for i in 0..n { scenes.push(s.scenes[i].clone()) }
+    Script { title: s.title.clone(), acts: s.acts.clone(), scenes }
+}

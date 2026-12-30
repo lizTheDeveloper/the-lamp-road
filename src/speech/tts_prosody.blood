@@ -1,0 +1,304 @@
+/// Speech synthesizer prosody: segment durations after Klatt (1979) (inherent and minimum
+/// durations stretched by phrase-final lengthening, stress, word position, the following consonant
+/// and clusters), pauses at punctuation, and a pitch contour made of a declining baseline, peaked
+/// accents on stressed content words and a clause-final fall, continuation rise or question rise.
+namespace bloodshot
+
+priv fn speech_pause_ms(brk: u8) -> f32 {
+    if brk == BRK_COMMA { 230.0 } else if brk == BRK_SEMI { 330.0 } else if brk == BRK_DASH { 300.0 }
+    else if brk == BRK_ELLIPSIS { 650.0 } else if brk == BRK_PERIOD { 500.0 } else if brk == BRK_EXCLAIM { 460.0 }
+    else if brk == BRK_QUESTION || brk == BRK_QUESTION_WH { 500.0 } else { 0.0 }
+}
+
+/// Sets every phone's duration, inserts silences at clause breaks, and appends the optional
+/// drift stretch and hum. The result starts and ends with a short silence.
+priv fn speech_time(src: [PhoneTok], table: [Phone], v: SpeechVoice, o: SpeechOptions) -> Vec<PhoneTok> {
+    let n = src.len()
+    let out: Vec<PhoneTok> = Vec.with_capacity(n + 24)
+    out.push(PhoneTok { ph: PH_SIL, dur_ms: 40.0 })
+    if n == 0 { return out }
+    let rate = audio.clamp_f32(v.rate * o.rate, 0.3, 3.0)
+
+    // Word and clause bounds per token.
+    let w_first: Vec<u64> = Vec.filled(n, 0)
+    let w_last: Vec<u64> = Vec.filled(n, 0)
+    let c_last: Vec<u64> = Vec.filled(n, 0)
+    let s: u64 = 0
+    for i in 0..n {
+        if src[i].word_start { s = i }
+        w_first[i] = s
+    }
+    let e: u64 = n - 1
+    let ce: u64 = n - 1
+    let i: u64 = n
+    while i > 0 {
+        i -= 1
+        if src[i].word_end {
+            e = i
+            if src[i].brk >= BRK_COMMA { ce = i }
+        }
+        w_last[i] = e
+        c_last[i] = ce
+    }
+    // Where the drift starts: the first token of the last `drift_words` words.
+    let drift_from: u64 = n
+    if o.drift_words > 0u32 {
+        let left = o.drift_words
+        let k: u64 = n
+        while k > 0 {
+            k -= 1
+            if src[k].word_start {
+                drift_from = k
+                left -= 1u32
+                if left == 0u32 { break }
+            }
+        }
+    }
+
+    for i in 0..n {
+        let tk = src[i]
+        let p = table[tk.ph.to_u64()]
+        let ws = w_first[i]
+        let we = w_last[i]
+        // Vowels of this word.
+        let nvow: u64 = 0
+        let first_v: u64 = n
+        let last_v: u64 = n
+        for k in ws..(we + 1) {
+            if phone_is_vowel(src[k].ph) {
+                nvow += 1
+                if first_v == n { first_v = k }
+                last_v = k
+            }
+        }
+        let is_v = phone_is_vowel(tk.ph)
+        let final_word = c_last[i] == we
+        let in_final_syll = last_v == n || i >= last_v
+        let phrase_final = final_word && in_final_syll
+        let prev: u8 = if i > 0 { src[i - 1].ph } else { PH_SIL }
+        let next: u8 = if i + 1 < n { src[i + 1].ph } else { PH_SIL }
+        let pr: f32 = 1.0
+        let mn = p.min_dur
+        let add: f32 = 0.0
+        if is_v {
+            pr = pr * (if phrase_final { 1.4 } else { 0.78 })
+            if i != last_v { pr = pr * 0.85 }
+            if nvow > 1 { pr = pr * 0.80 }
+            if tk.stress == 0u8 {
+                mn = mn * 0.5
+                pr = pr * (if i != first_v && i != last_v { 0.5 } else { 0.7 })
+            } else if tk.stress == 2u8 {
+                pr = pr * 0.85
+            }
+            let f: f32 = 1.0
+            if i == we {
+                f = 1.2
+            } else if next == PH_P || next == PH_T || next == PH_K || next == PH_CH {
+                f = 0.7
+            } else if next == PH_V || next == PH_DH || next == PH_Z || next == PH_ZH {
+                f = 1.6
+            } else if next == PH_B || next == PH_D || next == PH_G || next == PH_JH {
+                f = 1.2
+            } else if next == PH_M || next == PH_N || next == PH_NG {
+                f = 0.85
+            }
+            if !phrase_final { f = 0.7 + 0.3 * f }
+            pr = pr * f
+            if tk.stress > 0u8 && (prev == PH_P || prev == PH_T || prev == PH_K) && i > ws { add = 25.0 }
+            if tk.emph { pr = pr * 1.4 }
+        } else {
+            let kind = p.kind
+            if phrase_final && last_v != n && i > last_v {
+                pr = pr * (if kind == PhoneKind.Nasal { 1.7 } else if kind == PhoneKind.Liquid { 1.4 } else { 1.2 })
+            }
+            if !tk.word_start { pr = pr * 0.85 }
+            if i < we && phone_is_vowel(next) && src[i + 1].stress == 0u8 && !tk.word_start { pr = pr * 0.8 }
+            let prev_c = i > ws && !phone_is_vowel(prev)
+            let next_c = i < we && !phone_is_vowel(next)
+            if prev_c && next_c {
+                pr = pr * 0.6
+            } else if next_c {
+                pr = pr * 0.75
+            } else if prev_c {
+                pr = pr * 0.8
+            }
+        }
+        let d = ((p.dur - mn) * pr + mn + add) * tk.long * 1.06 / rate
+        if i >= drift_from {
+            let span = (n - drift_from).to_f32()
+            let u = ((i - drift_from).to_f32() + 1.0) / span
+            d = d * (1.0 + (o.drift_stretch - 1.0) * u * u)
+        }
+        if is_v && tk.word_start && i > 0 && phone_is_vowel(prev) && src[i - 1].brk < BRK_COMMA {
+            out.push(PhoneTok { ph: PH_Q, dur_ms: 36.0, word: tk.word })
+        }
+        let t = tk
+        t.dur_ms = d
+        out.push(t)
+        if tk.word_end && i + 1 < n && tk.brk >= BRK_COMMA {
+            out.push(PhoneTok { ph: PH_SIL, dur_ms: speech_pause_ms(tk.brk) * v.pause / std.f32.sqrt(rate) })
+        }
+    }
+    if o.hum_s > 0.0 {
+        // A closed-mouth hum that fades in eight steps.
+        let step = o.hum_s * 1000.0 / 8.0
+        for k in 0..8 {
+            let g = 1.0 - k.to_f32() / 8.0
+            out.push(PhoneTok { ph: PH_M, dur_ms: step, gain: g * g * 0.9 + 0.02, word: src[n - 1].word })
+        }
+    }
+    out.push(PhoneTok { ph: PH_SIL, dur_ms: 70.0 })
+    out
+}
+
+@derive(Copy)
+priv struct PitchPoint {
+    frame: f32
+    r: f32
+}
+
+priv fn pitch_push(mut pts: Vec<PitchPoint>, frame: f32, r: f32) {
+    let n = pts.len()
+    if n > 0 && frame <= pts[n - 1].frame + 0.5 {
+        return
+    }
+    pts.push(PitchPoint { frame, r })
+}
+
+/// Writes the F0 track for `toks` (timed, with silences) into `tr`.
+priv fn speech_pitch(toks: [PhoneTok], spans: [(u64, u64)], frames: u64, v: SpeechVoice, o: SpeechOptions, mut tr: Vec<f32>) {
+    let n = toks.len()
+    let pts: Vec<PitchPoint> = Vec.with_capacity(n)
+    let i: u64 = 0
+    let drift_frame: u64 = frames
+    while i < n {
+        if toks[i].ph == PH_SIL {
+            i += 1
+            continue
+        }
+        // Clause [i, j).
+        let j = i
+        while j < n && toks[j].ph != PH_SIL { j += 1 }
+        let s_frame = spans[i].0.to_f32()
+        let e_frame = spans[j - 1].1.to_f32()
+        let len = std.f32.max(e_frame - s_frame, 1.0)
+        // The break kind is on the last real word-final token of the clause.
+        let kind: u8 = BRK_PERIOD
+        let k: u64 = j
+        while k > i {
+            k -= 1
+            if toks[k].word_end {
+                if toks[k].brk >= BRK_COMMA { kind = toks[k].brk }
+                break
+            }
+        }
+        let rising = kind == BRK_QUESTION
+        let hanging = kind == BRK_COMMA || kind == BRK_SEMI
+        let level = kind == BRK_DASH || kind == BRK_ELLIPSIS
+        let boost: f32 = if kind == BRK_EXCLAIM { 1.35 } else { 1.0 }
+        // Accents: primary-stressed vowels of content words.
+        let n_acc: u64 = 0
+        let nuclear: u64 = n
+        let last_vowel: u64 = n
+        for q in i..j {
+            if phone_is_vowel(toks[q].ph) {
+                last_vowel = q
+                if toks[q].stress == 1u8 && !toks[q].func {
+                    n_acc += 1
+                    nuclear = q
+                }
+            }
+        }
+        if nuclear == n { nuclear = last_vowel }
+        let top: f32 = if kind == BRK_QUESTION_WH { 0.16 } else { 0.08 }
+        let bot: f32 = -0.10
+        pitch_push(mut pts, s_frame, top - 0.03)
+        let seen: u64 = 0
+        for q in i..j {
+            let t = toks[q]
+            if !phone_is_vowel(t.ph) { continue }
+            let a = spans[q].0.to_f32()
+            let b = spans[q].1.to_f32()
+            let mid = a + (b - a) * 0.35
+            let base = top + (bot - top) * ((mid - s_frame) / len)
+            let acc: f32 = 0.0
+            let accented = (t.stress == 1u8 && !t.func) || (q == nuclear && n_acc == 0)
+            if accented {
+                seen += 1
+                if q == nuclear {
+                    acc = if rising { -0.08 } else if hanging { 0.20 } else { 0.26 }
+                } else if seen == 1 {
+                    acc = 0.30
+                } else {
+                    acc = 0.19
+                }
+                if t.emph { acc = acc * 1.5 }
+            } else if t.stress == 1u8 {
+                acc = 0.04
+            } else if t.stress == 2u8 {
+                acc = 0.06
+            } else if nuclear != n && q > nuclear && !rising && !hanging {
+                acc = -0.10
+            }
+            pitch_push(mut pts, mid, base + acc * boost)
+            if accented && b - a > 12.0 && q != last_vowel { pitch_push(mut pts, b, base + acc * boost * 0.45) }
+        }
+        let end_r: f32 = if rising { 0.48 } else if hanging { bot + 0.16 } else if level { bot - 0.04 } else { -0.34 }
+        pitch_push(mut pts, e_frame, end_r)
+        if o.drift_words > 0u32 { let _ = drift_frame }
+        i = j
+    }
+    // Drift start frame.
+    if o.drift_words > 0u32 {
+        let left = o.drift_words
+        let k: u64 = n
+        while k > 0 {
+            k -= 1
+            if toks[k].ph != PH_SIL && toks[k].word_start && toks[k].gain >= 0.999 {
+                drift_frame = spans[k].0
+                left -= 1u32
+                if left == 0u32 { break }
+            }
+        }
+    }
+    if pts.len() == 0 { pts.push(PitchPoint { frame: 0.0, r: 0.0 }) }
+    // Piecewise-linear r(frame), then Hz.
+    let hz: Vec<f32> = Vec.filled(frames + 1, 0.0)
+    let pi: u64 = 0
+    let base_hz = v.pitch_hz * o.pitch
+    for f in 0..(frames + 1) {
+        let x = f.to_f32()
+        while pi + 1 < pts.len() && pts[pi + 1].frame <= x { pi += 1 }
+        let r: f32 = if x <= pts[0].frame {
+            pts[0].r
+        } else if pi + 1 >= pts.len() {
+            pts[pi].r
+        } else {
+            let a = pts[pi]
+            let b = pts[pi + 1]
+            a.r + (b.r - a.r) * ((x - a.frame) / (b.frame - a.frame))
+        }
+        hz[f] = base_hz * std.f32.max(1.0 + v.pitch_range * r, 0.45)
+    }
+    // Round the corners: one-pole smoothing forward then backward (about 16 ms each way).
+    let k_s: f32 = 0.13
+    let acc = hz[0]
+    for f in 0..(frames + 1) {
+        acc += k_s * (hz[f] - acc)
+        hz[f] = acc
+    }
+    let f: u64 = frames + 1
+    while f > 0 {
+        f -= 1
+        acc += k_s * (hz[f] - acc)
+        hz[f] = acc
+    }
+    for f in 0..(frames + 1) {
+        let y = hz[f]
+        if f > drift_frame && frames > drift_frame {
+            let u = (f - drift_frame).to_f32() / (frames - drift_frame).to_f32()
+            y = y * audio.fast_exp2(-o.drift_fall_st * u / 12.0)
+        }
+        tr[f * TP_COUNT + TP_F0] = y
+    }
+}

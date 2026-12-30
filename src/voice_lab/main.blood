@@ -1,0 +1,116 @@
+/// Voice lab: a small CLI around the `bloodshot` speech synthesizer for scoring and listening.
+///   voice_lab --say TEXT [--voice NAME] [--out WAV] [--radio X] [--drift WORDS] [--hum S]
+///   voice_lab --text FILE --voice NAME --out WAV --marks TSV [--radio X]   one line per row
+///   voice_lab --words FILE            pronunciation of each word, `*` marks rule-made ones
+///   voice_lab --bench MINUTES         time synthesizing that much speech
+namespace bloodshot.voice_lab
+
+priv fn arg_after(args: [str], flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn num_after(args: [str], flag: str, fallback: f32) -> f32 {
+    if arg_after(args, flag) is .Some(v) {
+        return (std.num.parse_f64(v) ?? fallback.to_f64()).to_f32()
+    }
+    fallback
+}
+
+priv fn append(mut dst: audio.Buffer, src: audio.Buffer) {
+    for i in 0..src.samples.len() { dst.samples.push(src.samples[i]) }
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { audio.Error, std.sys.IoError, std.Malformed } {
+    let synth = bloodshot.SpeechSynth.new()
+    let voice_name = arg_after(args, "--voice") ?? "narrator"
+    let voice = bloodshot.SpeechVoice.named(voice_name) ?? bloodshot.SpeechVoice.narrator()
+    let opts = bloodshot.SpeechOptions {
+        radio: num_after(args, "--radio", 0.0)
+        drift_words: num_after(args, "--drift", 0.0).to_u32()
+        hum_s: num_after(args, "--hum", 0.0)
+        rate: num_after(args, "--rate", 1.0)
+        pitch: num_after(args, "--pitch", 1.0)
+    }
+    if arg_after(args, "--say") is .Some(text) {
+        let sp = synth.speak(text, voice, opts)
+        let plan = synth.timing(text, voice, opts)
+        std.sys.Stdio.eprintln("timing ${plan.duration_ns} ns planned, ${sp.duration_ns()} ns spoken, ${plan.words.len()} words")
+        std.sys.Stdio.eprintln(sp.phones)
+        for w in sp.words {
+            std.sys.Stdio.eprintln("${w.start_ns / 1000000} ${w.end_ns / 1000000} ${w.text}")
+        }
+        let out = arg_after(args, "--out") ?? "target/opera_scratch/voice/say.wav"
+        audio.write_wav_i16(out, sp.buffer)?
+        return 0u8
+    }
+    if arg_after(args, "--words") is .Some(path) {
+        let text = std.sys.Fs.read_text(path)?
+        let out = std.bytes.Bytes.new()
+        for w in text.split_whitespace() {
+            out.push_str(w)
+            out.push_str(if synth.knows(w) { "\t" } else { "\t* " })
+            out.push_str(synth.pronounce(w))
+            out.push_byte('\n')
+        }
+        std.sys.Stdio.write_out(out.view_of())?
+        return 0u8
+    }
+    if arg_after(args, "--text") is .Some(path) {
+        let text = std.sys.Fs.read_text(path)?
+        let all = audio.Buffer.silent(48000u32, 0)
+        let marks = std.bytes.Bytes.new()
+        for line in text.lines() {
+            if line.trim().len() == 0 { continue }
+            let sp = synth.speak(line, voice, opts)
+            let start = all.frames()
+            append(mut all, sp.buffer)
+            let end = all.frames()
+            for k in 0..38400u64 { all.samples.push(0.0); let _ = k }
+            marks.push_str("${start}\t${end}\t${line}\n")
+        }
+        audio.write_wav_i16(arg_after(args, "--out") ?? "target/opera_scratch/voice/text.wav", all)?
+        std.sys.Fs.write(arg_after(args, "--marks") ?? "target/opera_scratch/voice/text.tsv", marks.into_vec())?
+        return 0u8
+    }
+    if arg_after(args, "--bench") is .Some(_m) {
+        let minutes = num_after(args, "--bench", 1.0)
+        let lines: [str; 4] = [
+            "This is a flight recorder. It was found drifting at the top of an old road, with one light still on.",
+            "Four stars. Eleven million people on the ice. The Reach calls it an accident. I call it a weapon.",
+            "Readings are in. You won't like them. I don't like them, and I like most readings.",
+            "Captain, Asha is the other way. Where does the line start?",
+        ]
+        let want = (minutes * 60.0 * 48000.0).to_u64()
+        let got: u64 = 0
+        let k: u64 = 0
+        let t0 = std.perf.now_ns()
+        let names = bloodshot.speech_voice_names()
+        while got < want {
+            let v = bloodshot.SpeechVoice.named(names[k % 8]) ?? bloodshot.SpeechVoice.narrator()
+            let sp = synth.speak(lines[k % 4], v, bloodshot.SpeechOptions { radio: if k % 2 == 0 { 0.8 } else { 0.0 } })
+            got += sp.buffer.frames()
+            k += 1
+        }
+        let t1 = std.perf.now_ns()
+        let audio_s = got.to_f64() / 48000.0
+        let wall_s = (t1 - t0).to_f64() / 1.0e9
+        std.sys.Stdio.eprintln("bench: ${k} lines, ${std.text.fmt_f64_fixed(audio_s, 1)} s audio in ${std.text.fmt_f64_fixed(wall_s, 2)} s (${std.text.fmt_f64_fixed(audio_s / wall_s, 0)}x real time)")
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("usage: voice_lab --say TEXT | --text FILE --out WAV --marks TSV | --words FILE | --bench MINUTES  [--voice NAME] [--radio X]")
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try { run(args)? } catch {
+            audio.Error { detail } => { std.sys.Stdio.eprintln("voice_lab: $detail"); 1u8 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("voice_lab: file error"); 1u8 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("voice_lab: text is not UTF-8"); 1u8 }
+        }
+    }
+}

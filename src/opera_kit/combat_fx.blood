@@ -1,0 +1,468 @@
+/// Opera kit · combat effects, all flash-safe: every light ramps over at least 0.4 s.
+///
+/// Beams, missile swarms with fading trails, explosions that open slowly like flowers and
+/// die to drifting embers, fighter clouds, a capital ship breaking in two, and `draw_battle`,
+/// which schedules a continuous seeded battle between two fleets.
+/// Soft light is done with index-matched emissive volumes (no noise); hot cores are opaque emitters.
+namespace bloodshot.opera_kit
+
+/// Unit meshes shared by every effect.
+@derive(Copy)
+pub struct CombatFx {
+    /// Capped cylinder along +Z from 0 to 1, radius 1.
+    pub beam: bloodshot.MeshId
+    /// Cone along +Z: radius 1 at 0, a point at 1.
+    pub cone: bloodshot.MeshId
+    /// Unit sphere.
+    pub ball: bloodshot.MeshId
+    /// Lumpy unit sphere (fireball petals).
+    pub blob: bloodshot.MeshId
+    /// A jagged piece of wreckage, about 1 unit.
+    pub chunk: bloodshot.MeshId
+    /// Shared glow volumes (soft ball, plume) and their box mesh.
+    pub kit: ShipGlow
+    /// Veined fire emission map (from `ShipMaps.fire`).
+    pub fire: bloodshot.Map3D
+    /// A billowing ball of fire for `Material3D.medium` (drawn on `kit.box`).
+    pub fireball: bloodshot.VolId
+}
+
+/// Build the shared effect meshes once.
+/// Emission density of a fireball: a hot heart, billows that break up toward the edge.
+priv fn fireball_volume(mut g: bloodshot.Geometry3D, seed: u32) -> bloodshot.VolId fails { bloodshot.Error } {
+    let n = 56u32
+    let vol = bloodshot.Vol3D.new(n, n, n)?
+    let ns = bloodshot.Noise { seed }
+    for z in 0u32..n {
+        for y in 0u32..n {
+            for x in 0u32..n {
+                let fx = (x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fy = (y.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fz = (z.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let r = std.f32.sqrt(fx * fx + fy * fy + fz * fz)
+                let billow = ns.fbm3(fx * 2.6, fy * 2.6, fz * 2.6, 4u32)
+                let wisp = 1.0 - (ns.fbm3(fx * 5.0 + 7.0, fy * 5.0, fz * 5.0, 3u32)).abs() * 2.2
+                let edge = 0.62 + 0.42 * billow
+                let body = 1.0 - step01(edge * 0.45, edge, r)
+                let d = body * (0.12 + 1.15 * sat(wisp) * sat(wisp)) + 5.5 * std.f32.exp(-r * r * 55.0) + 1.2 * std.f32.exp(-r * r * 9.0)
+                vol.set(x, y, z, 0.0, 0.0, if r < 0.97 { d } else { 0.0 }, 1.0)
+            }
+        }
+    }
+    g.volume(vol, bloodshot.VolFormat3D.Rgba16Float)?
+}
+
+pub fn build_combat_fx(mut g: bloodshot.Geometry3D, seed: u64, kit: ShipGlow, maps: ShipMaps) -> CombatFx fails { bloodshot.Error } {
+    let beam = bloodshot.Mesh3D {}
+    beam.push_tube(v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), bloodshot.TubeOptions { r0: 1.0, r1: 1.0, segments: 12u64, cap: true })
+    let cone = bloodshot.Mesh3D {}
+    cone.push_tube(v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), bloodshot.TubeOptions { r0: 1.0, r1: 0.02, segments: 8u64, cap: true })
+    let blob = uv_sphere(40u64, 20u64, false)
+    let nz = bloodshot.Noise { seed: (seed & 0xFFFFu64).to_u32() }
+    for i in 0u64..blob.positions.len() {
+        let p = blob.positions[i]
+        let k = 1.0 + 0.42 * nz.fbm3(p.x * 1.5, p.y * 1.5, p.z * 1.5, 4u32)
+        blob.positions[i] = p.mul(k)
+    }
+    let chunk = bloodshot.Mesh3D {}
+    for i in 0u64..5u64 {
+        let c = v(sgn(seed, i, 0u64) * 0.35, sgn(seed, i, 1u64) * 0.25, sgn(seed, i, 2u64) * 0.35)
+        let sz = v(rng(seed, i, 3u64, 0.25, 0.9), rng(seed, i, 4u64, 0.08, 0.3), rng(seed, i, 5u64, 0.3, 1.0))
+        chunk.push_box_xform(sz, bloodshot.Transform3D.at(c).rotated_about(rnd_dir(seed, i, 6u64), rng(seed, i, 8u64, 0.0, 3.0)), 1.0)
+    }
+    CombatFx { beam: g.add(beam), cone: g.add(cone), ball: g.add(uv_sphere(24u64, 12u64, false)), blob: g.add(blob), chunk: g.add(chunk), kit, fire: maps.fire, fireball: fireball_volume(mut g, (seed & 0xFFFFu64).to_u32() + 3u32)? }
+}
+
+/// A frame whose +Z runs from `a` to `b` (scaled to that length) and whose X/Y have length `r`.
+priv fn seg_xf(a: bloodshot.V3, b: bloodshot.V3, r: f32) -> bloodshot.Transform3D {
+    let d = b.sub(a)
+    let len = d.length()
+    if len < 1.0e-3 { return bloodshot.Transform3D.at(a).scaled(r, r, 1.0e-3) }
+    let z = d.mul(1.0 / len)
+    let up = if z.y.abs() < 0.9 { v(0.0, 1.0, 0.0) } else { v(1.0, 0.0, 0.0) }
+    let x = up.cross(z).unit()
+    let y = z.cross(x)
+    bloodshot.Transform3D { x: x.mul(r), y: y.mul(r), z: d, origin: a }
+}
+
+/// A soft ball of light (emissive volume) of world radius `r`.
+priv fn soft(mut s: bloodshot.Scene3D, fx: CombatFx, at: bloodshot.V3, r: f32, radiance: bloodshot.V3) {
+    draw_ship_halo(mut s, fx.kit, at, r, radiance)
+}
+
+/// 0 → 1 over `rise` from `t0`, hold for `hold`, 1 → 0 over `fall`. Smooth at both ends.
+pub fn fx_ramp(t: f32, t0: f32, rise: f32, hold: f32, fall: f32) -> f32 {
+    step01(t0, t0 + rise, t) * (1.0 - step01(t0 + rise + hold, t0 + rise + hold + fall, t))
+}
+
+pub fn concord_fire() -> bloodshot.V3 { v(0.45, 0.72, 1.0) }
+pub fn reach_fire() -> bloodshot.V3 { v(1.0, 0.46, 0.12) }
+
+// ── Beams ───────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct BeamParams {
+    pub from: bloodshot.V3
+    pub to: bloodshot.V3
+    /// Core radius in units. Keep it near a pixel or more on screen.
+    pub radius: f32 = 0.10
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 0.45, y: 0.72, z: 1.0 }
+    /// 0..1 brightness; animate it with `fx_ramp` (rise and fall of 0.4 s or more).
+    pub level: f32 = 1.0
+}
+
+/// One beam: an emissive core that the grade's bloom turns into light, with small hot
+/// points at the muzzle and the impact. 3 instances, no volumes.
+pub fn draw_beam(mut s: bloodshot.Scene3D, fx: CombatFx, o: BeamParams) {
+    let l = sat(o.level)
+    if l < 0.01 { return }
+    let r = o.radius
+    let hot = vmix(o.color, v(1.0, 1.0, 1.0), 0.15)
+    // The core thins as it fades, so it never lingers as a dark rod.
+    let core = r * (0.25 + 0.75 * l)
+    s.instance(fx.beam, seg_xf(o.from, o.to, core), glow(hot.mul(8.0 * l * l + 0.4 * l)))
+    let rm = r * 2.2 * (0.3 + 0.7 * l)
+    s.instance(fx.ball, bloodshot.Transform3D.at(o.from).scaled(rm, rm, rm), glow(hot.mul(8.0 * l * l + 0.4 * l)))
+    let ri = r * 3.4 * (0.3 + 0.7 * l)
+    s.instance(fx.ball, bloodshot.Transform3D.at(o.to).scaled(ri, ri, ri), glow(vmix(hot, v(1.0, 0.7, 0.4), 0.5).mul(9.0 * l * l + 0.4 * l)))
+}
+
+// ── Missiles ────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct MissileParams {
+    pub seed: u64 = 1u64
+    pub from: bloodshot.V3
+    pub to: bloodshot.V3
+    pub count: u32 = 8u32
+    /// Launch time of the first missile; the rest follow 0.15 s apart.
+    pub t0: f32 = 0.0
+    /// Seconds from launch to impact.
+    pub flight: f32 = 5.0
+    /// Sideways bow of the paths, as a fraction of the distance.
+    pub spread: f32 = 0.22
+    pub radius: f32 = 0.05
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.55, z: 0.2 }
+    /// Scales all light, 0..1.
+    pub level: f32 = 1.0
+}
+
+priv fn missile_at(o: MissileParams, j: u64, u: f32) -> bloodshot.V3 {
+    let d = o.to.sub(o.from)
+    let len = d.length()
+    let side = rnd_dir(o.seed + 3u64, j, 0u64)
+    let perp = side.sub(d.mul(side.dot(d) / std.num.max<f32>(len * len, 1.0e-6)))
+    let ctl = o.from.add(d.mul(0.35 + 0.2 * rnd(o.seed, j, 5u64))).add(perp.mul(len * o.spread * (0.5 + rnd(o.seed, j, 6u64))))
+    let w = sat(u)
+    let a = o.from.add(ctl.sub(o.from).mul(w))
+    let b = ctl.add(o.to.sub(ctl).mul(w))
+    a.add(b.sub(a).mul(w))
+}
+
+/// A swarm of missiles on bowed paths, each drawing a trail that fades along its length,
+/// ending in a small slow impact glow. `count * 6` instances while in flight.
+pub fn draw_missiles(mut s: bloodshot.Scene3D, fx: CombatFx, t: f32, o: MissileParams) {
+    let segs = 5u64
+    for j in 0u64..o.count.to_u64() {
+        let age = t - o.t0 - 0.15 * j.to_f32()
+        let u = age / o.flight
+        if age > 0.0 && u < 1.0 + 1.6 / o.flight {
+            // Ease in: missiles accelerate.
+            let w = sat(u)
+            let head_u = w * w * (0.55 + 0.45 * w)
+            let lum = o.level * step01(0.0, 0.5, age) * (1.0 - step01(1.0, 1.0 + 0.5 / o.flight, u))
+            let tail = 0.16
+            if lum > 0.01 {
+                for k in 0u64..segs {
+                    let f0 = k.to_f32() / segs.to_f32()
+                    let f1 = (k + 1u64).to_f32() / segs.to_f32()
+                    let pa = missile_at(o, j, std.num.max<f32>(0.0, head_u - tail * f0))
+                    let pb = missile_at(o, j, std.num.max<f32>(0.0, head_u - tail * f1))
+                    let fade = (1.0 - f0) * (1.0 - f0)
+                    if pa.sub(pb).length() > 1.0e-3 {
+                        s.instance(fx.cone, seg_xf(pa, pb, o.radius * (1.0 - 0.6 * f0)), glow(o.color.mul(3.2 * lum * fade + 0.02)))
+                    }
+                }
+                let head = missile_at(o, j, head_u)
+                let rh = o.radius * 1.1
+                s.instance(fx.ball, bloodshot.Transform3D.at(head).scaled(rh, rh, rh), glow(vmix(o.color, v(1.0, 1.0, 1.0), 0.6).mul(6.0 * lum)))
+            }
+            // Impact: a small slow glow.
+            let hit = fx_ramp(age, o.flight - 0.1, 0.5, 0.2, 0.9) * o.level
+            if hit > 0.01 {
+                let ri = o.radius * 5.0 * (0.2 + 0.8 * hit)
+                s.instance(fx.ball, bloodshot.Transform3D.at(o.to.add(rnd_dir(o.seed, j, 9u64).mul(o.radius * 10.0))).scaled(ri, ri, ri),
+                    glow(v(1.0, 0.62, 0.28).mul(5.0 * hit * hit)))
+            }
+        }
+    }
+}
+
+/// Flat flame colour: no light sampling.
+priv fn flame_ink(e: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 1.0, specular_weight: 0.0, print_color: e, print_mix: 1.0 }
+}
+
+// ── Explosions ──────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct ExplosionParams {
+    pub seed: u64 = 1u64
+    pub at: bloodshot.V3
+    /// Radius of the fireball when fully open, in units.
+    pub radius: f32 = 6.0
+    /// Seconds since ignition. Nothing is drawn before 0.
+    pub age: f32 = 0.0
+    /// Life of the fireball in seconds; embers drift on for half as long again.
+    pub life: f32 = 6.0
+    pub level: f32 = 1.0
+    /// Add a soft emissive-volume envelope (1 volume box; costs trace time; boxes must not overlap).
+    pub soft: bool = true
+}
+
+/// A slow bloom: a soft white-hot heart, tongues of flame unfolding around it, a dull red shell,
+/// then embers and wreckage drifting outward. Rise takes 1.4 s. 42 instances (plus 1 volume when `soft`),
+/// 86 without.
+pub fn draw_explosion(mut s: bloodshot.Scene3D, fx: CombatFx, o: ExplosionParams) {
+    let age = o.age
+    if age <= 0.0 || age > o.life * 1.6 { return }
+    let grow = 1.0 - std.f32.exp(-age * 0.85)
+    let r = o.radius * (0.06 + 0.94 * grow)
+    let lum = o.level * step01(0.0, 1.4, age) * (1.0 - step01(o.life * 0.40, o.life, age))
+    let heat = step01(0.3, 1.6, age) * (1.0 - step01(2.0, o.life * 0.75, age))
+    let orange = v(1.0, 0.36, 0.07)
+    let col = vmix(orange, v(1.0, 0.86, 0.66), heat)
+    // The heart has no surface: with `soft` the fireball volume itself is white-hot at the
+    // centre; without it, a cluster of small gobbets of flame stands in. A
+    // pinpoint for the bloom to catch and thin tongues of flame give it a flower's shape.
+    let fade = 1.0 - step01(o.life * 0.85, o.life * 1.5, age)
+    if fade > 0.01 {
+        let deep = v(0.90, 0.12, 0.02)
+        if !o.soft {
+            // Many small ragged gobbets, hot and dense in the middle, never one big surface.
+            for k in 0u64..44u64 {
+                let q = k.to_f32() / 44.0
+                let d = rnd_dir(o.seed, k, 0u64)
+                let rp = r * (0.045 + 0.075 * (1.0 - q)) * (0.6 + 0.8 * rnd(o.seed, k, 3u64)) * fade
+                let c = o.at.add(d.mul(r * (0.03 + 0.72 * q * q + 0.10 * q) * (0.45 + 0.55 * grow)))
+                let xf = bloodshot.Transform3D.at(c).rotated_about(rnd_dir(o.seed, k, 4u64), 6.0 * rnd(o.seed, k, 6u64) + age * 0.10).scaled(rp, rp * 0.6, rp)
+                let e = if q < 0.3 { col.mul(5.0 * lum + 0.02) } else { vmix(orange, deep, (q - 0.3) * 1.4).mul(2.6 * lum + 0.01) }
+                s.instance(fx.blob, xf, flame_ink(e))
+            }
+        }
+        let rc = r * 0.028 * fade
+        s.instance(fx.ball, bloodshot.Transform3D.at(o.at).scaled(rc, rc, rc), flame_ink(v(1.0, 0.90, 0.74).mul(16.0 * lum * (0.3 + 0.7 * heat))))
+        for k in 0u64..18u64 {
+            let d = rnd_dir(o.seed + 20u64, k, 0u64)
+            let out = r * (0.24 + 0.48 * rnd(o.seed + 20u64, k, 3u64)) * (0.5 + 0.5 * grow)
+            let a = o.at.add(d.mul(r * 0.14))
+            let b = o.at.add(d.mul(std.num.max<f32>(out, r * 0.18)))
+            let w = r * (0.012 + 0.016 * rnd(o.seed + 20u64, k, 4u64)) * fade
+            let e = orange.mul((1.0 + 1.6 * rnd(o.seed + 20u64, k, 5u64)) * lum * fade)
+            if b.sub(a).length() > 1.0e-3 && lum > 0.004 { s.instance(fx.cone, seg_xf(a, b, w), flame_ink(e)) }
+        }
+    }
+    if o.soft && lum > 0.004 {
+        let rs = r * 1.45
+        s.instance(fx.kit.box, bloodshot.Transform3D.at(o.at).rotated_about(rnd_dir(o.seed, 77u64, 0u64), 0.05 * age).scaled(rs, rs, rs), ship_glow_material(fx.fireball, vmix(v(1.0, 0.20, 0.025), v(1.0, 0.36, 0.07), heat).mul(3.6 * lum), rs))
+    }
+    // Embers: slow sparks that outlast the fire.
+    let ember = o.level * step01(0.4, 1.8, age) * (1.0 - step01(o.life * 0.7, o.life * 1.6, age))
+    if ember > 0.01 {
+        for k in 0u64..16u64 {
+            let d = rnd_dir(o.seed + 50u64, k, 0u64)
+            let reach = o.radius * (0.5 + 1.5 * rnd(o.seed + 50u64, k, 3u64)) * (1.0 - std.f32.exp(-age * 0.40))
+            let re = o.radius * (0.007 + 0.008 * rnd(o.seed + 50u64, k, 4u64))
+            s.instance(fx.ball, bloodshot.Transform3D.at(o.at.add(d.mul(reach))).scaled(re, re, re), glow(v(1.0, 0.45, 0.12).mul(7.0 * ember * ember)))
+        }
+    }
+    // Wreckage, tumbling.
+    if age > 0.3 {
+        for k in 0u64..7u64 {
+            let d = rnd_dir(o.seed + 90u64, k, 0u64)
+            let reach = o.radius * (0.4 + 1.2 * rnd(o.seed + 90u64, k, 3u64)) * (1.0 - std.f32.exp(-age * 0.30))
+            let sz = o.radius * (0.03 + 0.07 * rnd(o.seed + 90u64, k, 4u64))
+            let xf = bloodshot.Transform3D.at(o.at.add(d.mul(reach))).rotated_about(rnd_dir(o.seed + 90u64, k, 6u64), age * (0.2 + 0.5 * rnd(o.seed + 90u64, k, 8u64))).scaled(sz, sz, sz)
+            s.instance(fx.chunk, xf, bloodshot.Material3D { albedo: v(0.10, 0.10, 0.11), roughness: 0.5, metallic: 0.6, emission: v(1.0, 0.3, 0.05).mul(0.5 * lum) })
+        }
+    }
+}
+
+// ── Fighters ────────────────────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct FighterParams {
+    pub seed: u64 = 1u64
+    pub count: u32 = 150u32
+    pub from: bloodshot.V3
+    pub to: bloodshot.V3
+    /// 0..1 along the path from `from` to `to`.
+    pub progress: f32 = 0.0
+    /// Radius of the cloud.
+    pub spread: f32 = 12.0
+    /// Length of each engine streak.
+    pub streak: f32 = 1.2
+    pub radius: f32 = 0.04
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 0.5, y: 0.75, z: 1.0 }
+    pub level: f32 = 1.0
+}
+
+priv fn fighter_at(o: FighterParams, i: u64, t: f32, p: f32) -> bloodshot.V3 {
+    let lead = 0.10 * sgn(o.seed, i, 0u64)
+    let c = o.from.add(o.to.sub(o.from).mul(p + lead))
+    let w1 = 0.5 + 0.6 * rnd(o.seed, i, 1u64)
+    let w2 = 0.4 + 0.7 * rnd(o.seed, i, 2u64)
+    let w3 = 0.3 + 0.5 * rnd(o.seed, i, 3u64)
+    let ph = TAU * rnd(o.seed, i, 4u64)
+    let rr = o.spread * (0.25 + 0.75 * rnd(o.seed, i, 5u64))
+    c.add(v(rr * std.f32.sin(t * w1 + ph), rr * 0.6 * std.f32.sin(t * w2 + ph * 1.3), rr * std.f32.cos(t * w3 + ph * 0.7)))
+}
+
+/// A cloud of fighters as engine streaks weaving along a path; one instance each.
+/// Two clouds with opposite paths pass through each other.
+pub fn draw_fighters(mut s: bloodshot.Scene3D, fx: CombatFx, t: f32, o: FighterParams) {
+    if o.level < 0.01 { return }
+    let dp = 0.004
+    for i in 0u64..o.count.to_u64() {
+        let p0 = fighter_at(o, i, t, o.progress)
+        let p1 = fighter_at(o, i, t + 0.08, o.progress + dp)
+        let dir = p1.sub(p0)
+        if dir.length() > 1.0e-4 {
+            let tail = p0.sub(dir.unit().mul(o.streak))
+            s.instance(fx.cone, seg_xf(p0, tail, o.radius), glow(o.color.mul(5.0 * o.level)))
+        }
+    }
+}
+
+// ── A ship breaking in two ──────────────────────────────────────────────────
+
+@derive(Copy)
+pub struct BreakParams {
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Seconds since the hull parted. At 0 the ship is whole; it takes about 20 s to drift well apart.
+    pub age: f32 = 0.0
+    pub seed: u64 = 1u64
+}
+
+/// The two halves drift apart with the calm of a glacier; the wound glows, small blooms
+/// open along it, the forward half's lights die slowly. About 10 instances plus 3 explosions.
+pub fn draw_broken_ship(mut s: bloodshot.Scene3D, fx: CombatFx, t: f32, b: BrokenShip, o: BreakParams) {
+    let age = std.num.max<f32>(o.age, 0.0)
+    let l = b.ship.length
+    let d = l * (0.004 * age + 0.00035 * age * age)
+    let fore = o.place.compose(bloodshot.Transform3D.at(v(0.0, -0.25 * d, d)).pitch(0.006 * age).rotated_about(v(0.0, 0.0, 1.0), 0.004 * age))
+    let aft = o.place.compose(bloodshot.Transform3D.at(v(0.0, 0.15 * d, -0.55 * d)).pitch(-0.004 * age).rotated_about(v(0.0, 0.0, 1.0), -0.007 * age))
+    let fore_lights = 1.0 - 0.85 * step01(1.0, 9.0, age)
+    let aft_lights = 1.0 - 0.45 * step01(3.0, 14.0, age)
+    s.instance(b.fore, fore, ship_hull_material(b.ship, fore_lights))
+    s.instance(b.aft, aft, ship_hull_material(b.ship, aft_lights))
+    let eng = 1.0 - step01(0.5, 6.0, age)
+    s.instance(b.aft_glow, aft, glow((if b.ship.faction == FACTION_REACH { reach_fire() } else { concord_fire() }).mul(9.0 * eng + 0.3)))
+    let hot = step01(0.0, 1.5, age) * (1.0 - 0.7 * step01(5.0, 16.0, age))
+    if hot > 0.01 {
+        let wm = bloodshot.Material3D { albedo: v(0.02, 0.02, 0.02), roughness: 1.0, emission: v(1.0, 0.30, 0.05).mul(2.2 * hot), emissive_map: fx.fire, triplanar_scale: 0.6 }
+        s.instance(b.wound, fore, wm.clone())
+        s.instance(b.wound, aft, wm)
+        let scale = o.place.x.length()
+        let rh = l * scale * 0.09
+        let cut = v(0.0, 0.0, b.cut_z)
+        let _ = rh
+        let _ = cut
+        for k in 0u64..3u64 {
+            let off = v(sgn(o.seed, k, 0u64) * 0.10 * l, sgn(o.seed, k, 1u64) * 0.03 * l, b.cut_z + sgn(o.seed, k, 2u64) * 0.04 * l)
+            draw_explosion(mut s, fx, ExplosionParams {
+                seed: o.seed + k, at: o.place.point(off), radius: l * scale * (0.045 + 0.03 * rnd(o.seed, k, 3u64))
+                age: age - 0.4 - 2.6 * k.to_f32(), life: 7.0
+            })
+        }
+    }
+    let _ = t
+}
+
+// ── The battle ──────────────────────────────────────────────────────────────
+
+/// A continuous battle between two fleets, scheduled from a seed.
+@derive(Copy)
+pub struct BattleParams {
+    pub seed: u64 = 1u64
+    /// 0..1. Beams, missiles and blooms each have their own threshold, so as this falls
+    /// they stop one by one (each fading, never cutting).
+    pub intensity: f32 = 1.0
+    pub beams: u32 = 26u32
+    pub swarms: u32 = 4u32
+    pub blooms: u32 = 5u32
+    pub beam_radius: f32 = 0.10
+    /// Fireball radius.
+    pub bloom_radius: f32 = 10.0
+    /// Only ships with index below this fire or are hit (the front ranks).
+    pub front: u32 = 120u32
+}
+
+priv fn pick(seed: u64, slot: u64, cycle: u64, k: u64, n: u64) -> u64 {
+    (rnd(seed + slot * 131u64, cycle, k) * n.to_f32()).to_u64() % std.num.max<u64>(n, 1u64)
+}
+
+/// Draw the fight between fleet `a` (Concord colours) and fleet `b` (Reach colours):
+/// beams in a lattice, missile swarms, slow blooms. Pure function of `t`.
+pub fn draw_battle(mut s: bloodshot.Scene3D, fx: CombatFx, t: f32, a: FleetParams, b: FleetParams, o: BattleParams) {
+    let na = std.num.min<u64>(a.count.to_u64(), o.front.to_u64())
+    let nb = std.num.min<u64>(b.count.to_u64(), o.front.to_u64())
+    for k in 0u64..o.beams.to_u64() {
+        let gate = step01(-0.04, 0.04, o.intensity - (k.to_f32() + 0.5) / o.beams.to_f32())
+        if gate > 0.004 {
+            let period = 5.5 + 4.0 * rnd(o.seed, k, 0u64)
+            let tt = t + period * rnd(o.seed, k, 1u64) + 100.0
+            let cycle = (tt / period).to_u64()
+            let tau = tt - period * cycle.to_f32()
+            let level = fx_ramp(tau, 0.2, 0.6, 1.2 + 1.2 * rnd(o.seed + k, cycle, 5u64), 0.8) * gate
+            if level > 0.004 {
+                let from_a = (k % 2u64) == 0u64
+                let ia = pick(o.seed, k, cycle, 2u64, na)
+                let ib = pick(o.seed, k, cycle, 3u64, nb)
+                let pa = fleet_ship_pose(a, ia, t).origin
+                let pb = fleet_ship_pose(b, ib, t).origin
+                let jit = rnd_dir(o.seed + k, cycle, 7u64).mul(1.2)
+                if from_a {
+                    draw_beam(mut s, fx, BeamParams { from: pa, to: pb.add(jit), radius: o.beam_radius, color: concord_fire(), level })
+                } else {
+                    draw_beam(mut s, fx, BeamParams { from: pb, to: pa.add(jit), radius: o.beam_radius, color: reach_fire(), level })
+                }
+            }
+        }
+    }
+    for k in 0u64..o.swarms.to_u64() {
+        let gate = step01(-0.05, 0.05, o.intensity - 0.25 - 0.6 * (k.to_f32() + 0.5) / o.swarms.to_f32())
+        if gate > 0.004 {
+            let period = 9.0 + 3.0 * rnd(o.seed + 40u64, k, 0u64)
+            let tt = t + period * rnd(o.seed + 40u64, k, 1u64) + 100.0
+            let cycle = (tt / period).to_u64()
+            let tau = tt - period * cycle.to_f32()
+            let ia = pick(o.seed + 40u64, k, cycle, 2u64, na)
+            let ib = pick(o.seed + 40u64, k, cycle, 3u64, nb)
+            let pa = fleet_ship_pose(a, ia, t).origin
+            let pb = fleet_ship_pose(b, ib, t).origin
+            let from_a = (k % 2u64) == 1u64
+            draw_missiles(mut s, fx, tau, MissileParams {
+                seed: o.seed + k * 17u64 + cycle, from: if from_a { pa } else { pb }, to: if from_a { pb } else { pa }
+                count: 7u32, t0: 0.3, flight: period - 3.2, radius: o.beam_radius * 0.6
+                color: if from_a { v(0.75, 0.85, 1.0) } else { v(1.0, 0.6, 0.25) }, level: gate
+            })
+        }
+    }
+    for k in 0u64..o.blooms.to_u64() {
+        let gate = step01(-0.05, 0.05, o.intensity - 0.15 - 0.7 * (k.to_f32() + 0.5) / o.blooms.to_f32())
+        if gate > 0.004 {
+            let period = 9.5 + 4.0 * rnd(o.seed + 80u64, k, 0u64)
+            let tt = t + period * rnd(o.seed + 80u64, k, 1u64) + 100.0
+            let cycle = (tt / period).to_u64()
+            let tau = tt - period * cycle.to_f32()
+            let in_a = (k % 2u64) == 0u64
+            let idx = pick(o.seed + 80u64, k, cycle, 2u64, if in_a { na } else { nb })
+            let p = if in_a { fleet_ship_pose(a, idx, t).origin } else { fleet_ship_pose(b, idx, t).origin }
+            draw_explosion(mut s, fx, ExplosionParams {
+                seed: o.seed + k * 7u64 + cycle, at: p.add(rnd_dir(o.seed + k, cycle, 4u64).mul(2.0))
+                radius: o.bloom_radius * (0.7 + 0.6 * rnd(o.seed + k, cycle, 5u64)), age: tau, life: period * 0.62, level: gate
+            })
+        }
+    }
+}

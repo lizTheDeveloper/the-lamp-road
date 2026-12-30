@@ -1,0 +1,277 @@
+/// Opera kit · deep-space backdrop.
+///
+/// One equirectangular HDR environment per backdrop: nebula gas (domain-warped fBm in
+/// several emission colours with dust lanes and a galactic band) plus a dense starfield
+/// splatted on top, one texel per star with black-body colour. It lives at infinity, so it
+/// is parallax-safe by construction, costs nothing per frame (it is the miss shader), and
+/// softly lights whatever floats in front of it.
+namespace bloodshot.opera_kit
+
+/// Colours and coverage of one nebula look.
+@derive(Copy)
+pub struct NebulaLook {
+    /// Main emission gas.
+    pub gas_a: bloodshot.V3
+    /// Second gas, in other regions of the sky.
+    pub gas_b: bloodshot.V3
+    /// Hot cores of the densest gas.
+    pub core: bloodshot.V3
+    /// Unresolved starlight along the galactic band.
+    pub band: bloodshot.V3
+    /// 0 = almost empty sky, 1 = gas everywhere.
+    pub coverage: f32
+    /// Overall gas radiance.
+    pub gain: f32
+    /// Strength of the dark dust lanes, 0..1.
+    pub dust: f32
+}
+
+/// 0 Ember (crimson and gold, teal accents) · 1 Abyss (blue, cyan, violet) ·
+/// 2 Verdant (teal, green, amber) · 3 Void (stars and a faint band) · 4 Rose (rose and teal, for the nebula where stars are born).
+pub fn nebula_look(palette: u32) -> NebulaLook {
+    if palette == 1u32 {
+        return NebulaLook { gas_a: v(0.05, 0.22, 1.0), gas_b: v(0.42, 0.08, 0.95), core: v(0.55, 0.95, 1.0),
+            band: v(0.55, 0.66, 1.0), coverage: 0.70, gain: 1.0, dust: 0.7 }
+    }
+    if palette == 2u32 {
+        return NebulaLook { gas_a: v(0.03, 0.75, 0.50), gas_b: v(0.95, 0.50, 0.06), core: v(0.80, 1.0, 0.70),
+            band: v(0.85, 0.90, 0.70), coverage: 0.60, gain: 0.85, dust: 0.8 }
+    }
+    if palette == 3u32 {
+        return NebulaLook { gas_a: v(0.20, 0.25, 0.60), gas_b: v(0.50, 0.20, 0.15), core: v(0.9, 0.9, 1.0),
+            band: v(1.0, 0.86, 0.70), coverage: 0.16, gain: 0.30, dust: 0.9 }
+    }
+    if palette == 4u32 {
+        return NebulaLook { gas_a: v(1.0, 0.16, 0.40), gas_b: v(0.04, 0.60, 0.58), core: v(1.0, 0.80, 0.66),
+            band: v(0.95, 0.75, 0.85), coverage: 0.66, gain: 0.55, dust: 0.75 }
+    }
+    NebulaLook { gas_a: v(1.0, 0.13, 0.05), gas_b: v(0.04, 0.55, 0.62), core: v(1.0, 0.80, 0.45),
+        band: v(1.0, 0.80, 0.62), coverage: 0.58, gain: 0.55, dust: 0.8 }
+}
+
+pub const BACKDROP_PALETTES: u32 = 5u32
+
+@derive(Copy)
+priv struct NebulaKernel {
+    priv w: u32
+    priv h: u32
+    priv seed: u32
+    priv look: NebulaLook
+    priv tilt: f32
+}
+
+priv fn fb(seed: u32, p: bloodshot.V3, oct: u32) -> f32 {
+    bloodshot.Noise { seed }.fbm3(p.x, p.y, p.z, oct)
+}
+
+priv fn ridge(seed: u32, p: bloodshot.V3, oct: u32) -> f32 {
+    let r = 1.0 - (fb(seed, p, oct)).abs() * 1.8
+    if r < 0.0 { 0.0 } else { r }
+}
+
+/// Gas radiance toward unit direction `d`; alpha is how much starlight gets through the dust.
+priv fn nebula_at(k: NebulaKernel, d: bloodshot.V3) -> bloodshot.Rgba2D {
+    let l = k.look
+    let s = k.seed
+    let p = d.mul(1.15).add(v(3.1, 7.7, 1.3))
+    // Two rounds of domain warp give the wisps.
+    let w = v(fb(s + 11u32, p, 4u32), fb(s + 12u32, p.add(v(5.2, 1.3, 8.1)), 4u32), fb(s + 13u32, p.add(v(2.7, 9.4, 4.4)), 4u32))
+    let pw = p.add(w.mul(1.1))
+    let w2 = v(fb(s + 14u32, pw.mul(2.3), 4u32), fb(s + 15u32, pw.mul(2.3).add(v(1.7, 9.2, 3.3)), 4u32), fb(s + 16u32, pw.mul(2.3).add(v(8.3, 2.8, 5.1)), 4u32))
+    let q = pw.add(w2.mul(0.45))
+    let bn = v(0.0, std.f32.cos(k.tilt), std.f32.sin(k.tilt))
+    let bl = d.dot(bn)
+    let band = std.f32.exp(-(bl * bl) / 0.035)
+    let wide = std.f32.exp(-(bl * bl) / 0.32)
+    let th = 0.62 - 0.95 * l.coverage - 0.22 * wide
+    let base = fb(s + 1u32, q.mul(1.0), 7u32) * 1.7
+    let body = step01(th, th + 0.95, base)
+    let fil = ridge(s + 3u32, q.mul(2.4), 6u32)
+    let wisp = ridge(s + 6u32, q.mul(5.5).add(w.mul(1.5)), 5u32)
+    let dens = body * (0.30 + 0.55 * fil + 0.35 * wisp * fil)
+    // Which gas: a slow field decides, so colours form regions, not confetti.
+    let hue = fb(s + 2u32, pw.mul(1.7).add(v(13.0, 4.0, 9.0)), 4u32)
+    let pick = step01(-0.06, 0.14, hue)
+    let gas = vmix(l.gas_a, l.gas_b, pick)
+    let edge = vmix(l.gas_b, l.gas_a, pick)
+    let d2 = dens * dens
+    let hot = step01(0.42, 0.95, dens)
+    let emis = gas.mul(1.6 * d2 + 0.22 * dens).add(edge.mul(0.30 * body * (1.0 - dens) * (1.0 - dens))).add(l.core.mul(0.75 * hot * hot * dens))
+    let grain = 0.7 + 0.3 * fb(s + 5u32, d.mul(30.0), 3u32)
+    let milky = l.band.mul((0.060 * band + 0.010 * wide) * grain * (1.0 + 0.8 * step01(-0.3, 0.5, hue)))
+    let floor = l.gas_a.add(l.gas_b).mul(0.003 + 0.004 * wide)
+    // Dust: sharp-edged ridges in front of everything, thickest in the band.
+    let dn = ridge(s + 4u32, q.mul(1.9).add(v(4.0, 4.0, 4.0)), 6u32)
+    let dust = step01(0.50, 0.86, dn + 0.25 * wisp) * l.dust * (0.35 + 0.65 * wide)
+    let c = emis.mul(l.gain).add(milky).add(floor).mul(1.0 - 0.92 * dust)
+    bloodshot.Rgba2D { r: c.x, g: c.y, b: c.z, a: 1.0 - 0.85 * dust }
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for NebulaKernel {
+    fn eval(kernel: NebulaKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let lon = (x.to_f32() + 0.5) / kernel.w.to_f32() * TAU
+        let lat = (0.5 - (y.to_f32() + 0.5) / kernel.h.to_f32()) * PI
+        let d = v(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), std.f32.cos(lat) * std.f32.sin(lon))
+        nebula_at(kernel, d)
+    }
+}
+
+priv struct UpsampleKernel {
+    priv src: bloodshot.Color2D
+    priv sx: f32
+    priv sy: f32
+}
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for UpsampleKernel {
+    fn eval(k: UpsampleKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let nwu = k.src.w.to_u64()
+        let nhu = k.src.h.to_u64()
+        let fy = std.num.max<f32>(0.0, (y.to_f32() + 0.5) * k.sy - 0.5)
+        let y0 = std.num.min<u64>(fy.to_u64(), nhu - 1u64)
+        let y1 = std.num.min<u64>(y0 + 1u64, nhu - 1u64)
+        let ty = fy - y0.to_f32()
+        let fx = (x.to_f32() + 0.5) * k.sx - 0.5 + k.src.w.to_f32()
+        let xi = fx.to_u64()
+        let tx = fx - xi.to_f32()
+        let x0 = xi % nwu
+        let x1 = (xi + 1u64) % nwu
+        let a00 = y0 * nwu + x0
+        let a10 = y0 * nwu + x1
+        let a01 = y1 * nwu + x0
+        let a11 = y1 * nwu + x1
+        let w00 = (1.0 - tx) * (1.0 - ty)
+        let w10 = tx * (1.0 - ty)
+        let w01 = (1.0 - tx) * ty
+        let w11 = tx * ty
+        bloodshot.Rgba2D {
+            r: k.src.r[a00] * w00 + k.src.r[a10] * w10 + k.src.r[a01] * w01 + k.src.r[a11] * w11
+            g: k.src.g[a00] * w00 + k.src.g[a10] * w10 + k.src.g[a01] * w01 + k.src.g[a11] * w11
+            b: k.src.b[a00] * w00 + k.src.b[a10] * w10 + k.src.b[a01] * w01 + k.src.b[a11] * w11
+            a: 1.0
+        }
+    }
+}
+
+/// A baked sky. `env` goes into `Trace3D.hdri` or `draw_backdrop`.
+@derive(Copy)
+pub struct Backdrop {
+    pub env: bloodshot.Map3D
+    pub palette: u32
+}
+
+/// What to bake. `width` is the equirect width in texels (height is half): 8192 gives
+/// pin-sharp stars at 1080p; 4096 is enough for 720p or soft-focus skies.
+@derive(Copy)
+pub struct BackdropSpec {
+    pub seed: u64 = 1u64
+    pub palette: u32 = 0u32
+    pub width: u32 = 8192u32
+    /// Width the gas is computed at before it is upsampled to `width` (the stars are always
+    /// drawn at `width`). The gas is soft: 1024 bakes four times faster and still holds at 720 rows.
+    pub gas_width: u32 = 2048u32
+    /// Stars over the whole sphere.
+    pub stars: u32 = 420000u32
+    /// Radiance of the brightest stars; the dimmest sit near 0.12.
+    pub star_peak: f32 = 48.0
+    /// Tilt of the galactic band from the horizon, radians.
+    pub band_tilt: f32 = 0.9
+}
+
+priv fn star_color(seed: u64, i: u64) -> bloodshot.V3 {
+    let u = rnd(seed, i, 7u64)
+    // Mostly sun-like and cooler, a tail of blue giants and red dwarfs.
+    let k = if u < 0.18 { 2600.0 + 1400.0 * rnd(seed, i, 8u64) }
+        else if u < 0.70 { 4200.0 + 2600.0 * rnd(seed, i, 8u64) }
+        else if u < 0.90 { 7000.0 + 4000.0 * rnd(seed, i, 8u64) }
+        else { 12000.0 + 16000.0 * rnd(seed, i, 8u64) }
+    let c = bloodshot.kelvin_to_rgb(k)
+    let m = std.num.max<f32>(c.x, std.num.max<f32>(c.y, c.z))
+    let n = c.mul(1.0 / m)
+    let l = (n.x + n.y + n.z) / 3.0
+    // Push saturation so the colour survives bloom.
+    v(std.num.max<f32>(0.0, l + (n.x - l) * 1.7), std.num.max<f32>(0.0, l + (n.y - l) * 1.7), std.num.max<f32>(0.0, l + (n.z - l) * 1.7))
+}
+
+/// Bake the sky once. Costs a few hundred milliseconds at 4096 and about a second at 8192.
+pub fn build_backdrop(mut g: bloodshot.Geometry3D, spec: BackdropSpec) -> Backdrop needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let w = spec.width
+    let h = spec.width / 2u32
+    let nw = std.num.max<u32>(256u32, std.num.min<u32>(spec.gas_width, w))
+    let nh = nw / 2u32
+    let neb = bloodshot.Color2D.bake_par(nw, nh, NebulaKernel {
+        w: nw, h: nh, seed: (spec.seed & 0xFFFFu64).to_u32() * 31u32 + spec.palette * 7u32, look: nebula_look(spec.palette), tilt: spec.band_tilt
+    })
+    let nwu = nw.to_u64()
+    let nhu = nh.to_u64()
+    // Bilinear upsample of the gas, in parallel.
+    let up = bloodshot.Color2D.bake_par(w, h, UpsampleKernel { src: neb.clone(), sx: nw.to_f32() / w.to_f32(), sy: nh.to_f32() / h.to_f32() })
+    let r = up.r
+    let gg = up.g
+    let b = up.b
+    // Stars. Denser toward the galactic band; one texel each, widened near the poles so
+    // every star covers the same solid angle.
+    let bn = v(0.0, std.f32.cos(spec.band_tilt), std.f32.sin(spec.band_tilt))
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let lo: f32 = 0.10
+    for i in 0u64..spec.stars.to_u64() {
+        let d = rnd_dir(spec.seed + 900u64, i, 0u64)
+        let bl = d.dot(bn)
+        let keep = 0.30 + 0.70 * std.f32.exp(-(bl * bl) / 0.10)
+        if rnd(spec.seed + 900u64, i, 3u64) < keep {
+            let u = std.num.max<f32>(rnd(spec.seed + 900u64, i, 4u64), 1.0e-6)
+            let lat = std.f64.asin(d.y.to_f64()).to_f32()
+            let lon0 = std.f32.atan2(d.z, d.x)
+            let lon = if lon0 < 0.0 { lon0 + TAU } else { lon0 }
+            let py = std.num.min<u64>(((0.5 - lat / PI) * h.to_f32()).to_u64(), hu - 1u64)
+            let px = (lon / TAU * w.to_f32()).to_u64()
+            // Power-law brightness: a haze of faint stars, a handful of bright ones; dimmed behind dust.
+            let seen = neb.a[std.num.min<u64>(py * nhu / hu, nhu - 1u64) * nwu + std.num.min<u64>(px * nwu / wu, nwu - 1u64)]
+            let flux = std.num.min<f32>(spec.star_peak, lo * std.f32.pow(u, -0.92)) * seen * seen
+            let c = star_color(spec.seed + 900u64, i).mul(flux)
+            let wide = std.num.min<u64>((1.0 / std.num.max<f32>(0.02, std.f32.cos(lat)) + 0.5).to_u64(), 48u64)
+            let wd = std.num.max<u64>(wide, 1u64)
+            for kx in 0u64..wd {
+                let a = py * wu + (px + kx) % wu
+                r[a] = r[a] + c.x
+                gg[a] = gg[a] + c.y
+                b[a] = b[a] + c.z
+            }
+            // The brightest get a small cross so bloom has a core to work with.
+            if flux > 6.0 && py > 0u64 && py + 1u64 < hu {
+                let s: f32 = 0.22
+                let up = (py - 1u64) * wu + px % wu
+                let dn = (py + 1u64) * wu + px % wu
+                let lf = py * wu + (px + wu - 1u64) % wu
+                let rt = py * wu + (px + wd) % wu
+                r[up] = r[up] + c.x * s; gg[up] = gg[up] + c.y * s; b[up] = b[up] + c.z * s
+                r[dn] = r[dn] + c.x * s; gg[dn] = gg[dn] + c.y * s; b[dn] = b[dn] + c.z * s
+                r[lf] = r[lf] + c.x * s; gg[lf] = gg[lf] + c.y * s; b[lf] = b[lf] + c.z * s
+                r[rt] = r[rt] + c.x * s; gg[rt] = gg[rt] + c.y * s; b[rt] = b[rt] + c.z * s
+            }
+        }
+    }
+    let img = bloodshot.Color2D { w, h, r, g: gg, b, a: [] }
+    Backdrop { env: img.upload_env_hdr(mut g)?, palette: spec.palette }
+}
+
+/// Per-frame knobs for the sky.
+@derive(Copy)
+pub struct BackdropParams {
+    /// Radiance multiplier. 1 is the baked look.
+    pub strength: f32 = 1.0
+    /// Turn about +Y, radians: pick the part of the sky behind the action, or drift slowly.
+    pub rotation: f32 = 0.0
+}
+
+/// The dome to hand to `Trace3D.hdri`.
+pub fn backdrop_env(b: Backdrop, o: BackdropParams) -> bloodshot.Environment3D {
+    bloodshot.Environment3D { image: b.env, strength: o.strength, rotation: o.rotation, probability: 0.25 }
+}
+
+/// Swap the sky on an open exposure (after `Scene3D.begin`). `t` is unused: the sky is static
+/// unless you animate `rotation`.
+pub fn draw_backdrop(mut s: bloodshot.Scene3D, t: f32, b: Backdrop, o: BackdropParams) {
+    let _ = t
+    s.set_environment(backdrop_env(b, o))
+}

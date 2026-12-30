@@ -1,0 +1,218 @@
+/// Speech synthesizer exception lexicon, part 3: common words the letter-to-sound rules misread
+/// (same format as part 1).
+namespace bloodshot
+
+priv const SPEECH_LEX_C: str = r#"
+able EY1 B AX L
+acceleration AE0 K S EH2 L ER0 EY1 SH AX N
+actually AE1 K CH UW0 AX L IY0
+afternoon AE2 F T ER0 N UW1 N
+airlock EH1 R L AA2 K
+alarm AX L AA1 R M
+allow AX L AW1
+alright AO2 L R AY1 T
+amber AE1 M B ER0
+angry AE1 NG G R IY0
+appear AX P IY1 R
+area EH1 R IY0 AX
+army AA1 R M IY0
+artificial AA2 R T AX F IH1 SH AX L
+asteroid AE1 S T ER0 OY2 D
+attack AX T AE1 K
+aware AX W EH1 R
+balance B AE1 L AX N S
+beauty B Y UW1 T IY0
+become B IH0 K AH1 M
+blind B L AY1 N D
+bought B AO1 T
+breakfast B R EH1 K F AX S T
+bury B EH1 R IY0
+business B IH1 Z N AX S
+busy B IH1 Z IY0
+calm K AA1 M
+cannon K AE1 N AX N
+cargo K AA1 R G OW0
+castle K AE1 S AX L
+certain S ER1 T AX N
+character K EH1 R AX K T ER0
+chemical K EH1 M AX K AX L
+circle S ER1 K AX L
+climb K L AY1 M
+colony K AA1 L AX N IY0
+comet K AA1 M AX T
+comfort K AH1 M F ER0 T
+common K AA1 M AX N
+company K AH1 M P AX N IY0
+complete K AX M P L IY1 T
+computer K AX M P Y UW1 T ER0
+contact K AA1 N T AE2 K T
+continue K AX N T IH1 N Y UW0
+control K AX N T R OW1 L
+corner K AO1 R N ER0
+country K AH1 N T R IY0
+courage K ER1 AX JH
+cover K AH1 V ER0
+creature K R IY1 CH ER0
+damage D AE1 M AX JH
+decide D IH0 S AY1 D
+decision D IH0 S IH1 ZH AX N
+defend D IH0 F EH1 N D
+desert D EH1 Z ER0 T
+destroy D IH0 S T R OY1
+direct D ER0 EH1 K T
+distance D IH1 S T AX N S
+doctor D AA1 K T ER0
+double D AH1 B AX L
+doubt D AW1 T
+echo EH1 K OW0
+emergency IH0 M ER1 JH AX N S IY0
+energy EH1 N ER0 JH IY0
+engage EH0 N G EY1 JH
+entire EH0 N T AY1 ER0
+escape IH0 S K EY1 P
+exactly IH0 G Z AE1 K T L IY0
+example IH0 G Z AE1 M P AX L
+except IH0 K S EH1 P T
+explain IH0 K S P L EY1 N
+favor F EY1 V ER0
+figure F IH1 G Y ER0
+finger F IH1 NG G ER0
+finish F IH1 N IH0 SH
+floor F L AO1 R
+flower F L AW1 ER0
+foreign F AO1 R AX N
+forget F ER0 G EH1 T
+frequency F R IY1 K W AX N S IY0
+galaxy G AE1 L AX K S IY0
+garden G AA1 R D AX N
+ghost G OW1 S T
+giant JH AY1 AX N T
+glass G L AE1 S
+government G AH1 V ER0 N M AX N T
+gravity G R AE1 V AX T IY0
+guard G AA1 R D
+guess G EH1 S
+guide G AY1 D
+happy HH AE1 P IY0
+heavy HH EH1 V IY0
+height HH AY1 T
+history HH IH1 S T ER0 IY0
+honest AA1 N AX S T
+honor AA1 N ER0
+horizon HH ER0 AY1 Z AX N
+hundreds HH AH1 N D R AX D Z
+imagine IH0 M AE1 JH AX N
+important IH0 M P AO1 R T AX N T
+impossible IH0 M P AA1 S AX B AX L
+instead IH0 N S T EH1 D
+intelligence IH0 N T EH1 L AX JH AX N S
+iron AY1 ER0 N
+island AY1 L AX N D
+journey JH ER1 N IY0
+judge JH AH1 JH
+key K IY1
+knife N AY1 F
+knowledge N AA1 L AX JH
+language L AE1 NG G W AX JH
+laser L EY1 Z ER0
+level L EH1 V AX L
+lie L AY1
+lion L AY1 AX N
+lonely L OW1 N L IY0
+major M EY1 JH ER0
+measure M EH1 ZH ER0
+memory M EH1 M ER0 IY0
+metal M EH1 T AX L
+mirror M IH1 R ER0
+missile M IH1 S AX L
+mission M IH1 SH AX N
+mountain M AW1 N T AX N
+nation N EY1 SH AX N
+nature N EY1 CH ER0
+navigation N AE2 V AX G EY1 SH AX N
+nebula N EH1 B Y AX L AX
+neighbor N EY1 B ER0
+noise N OY1 Z
+obey OW0 B EY1
+object AA1 B JH EH0 K T
+officer AO1 F AX S ER0
+often AO1 F AX N
+orbit AO1 R B AX T
+ordinary AO1 R D AX N EH2 R IY0
+oxygen AA1 K S AX JH AX N
+palace P AE1 L AX S
+pattern P AE1 T ER0 N
+perfect P ER1 F AX K T
+picture P IH1 K CH ER0
+pleasure P L EH1 ZH ER0
+police P AX L IY1 S
+possible P AA1 S AX B AX L
+prepare P R IH0 P EH1 R
+present P R EH1 Z AX N T
+pretty P R IH1 T IY0
+prison P R IH1 Z AX N
+problem P R AA1 B L AX M
+program P R OW1 G R AE2 M
+protect P R AX T EH1 K T
+purpose P ER1 P AX S
+reactor R IY0 AE1 K T ER0
+reason R IY1 Z AX N
+receive R IH0 S IY1 V
+rescue R EH1 S K Y UW0
+river R IH1 V ER0
+safe S EY1 F
+school S K UW1 L
+science S AY1 AX N S
+secret S IY1 K R AX T
+several S EH1 V R AX L
+shadow SH AE1 D OW0
+shield SH IY1 L D
+shoulder SH OW1 L D ER0
+simple S IH1 M P AX L
+single S IH1 NG G AX L
+soldier S OW1 L JH ER0
+special S P EH1 SH AX L
+stomach S T AH1 M AX K
+straight S T R EY1 T
+stranger S T R EY1 N JH ER0
+sudden S AH1 D AX N
+sugar SH UH1 G ER0
+surface S ER1 F AX S
+surprise S ER0 P R AY1 Z
+sword S AO1 R D
+table T EY1 B AX L
+target T AA1 R G AX T
+terrible T EH1 R AX B AX L
+though DH OW1
+throughout TH R UW0 AW1 T
+tired T AY1 ER0 D
+tongue T AH1 NG
+touch T AH1 CH
+trajectory T R AX JH EH1 K T ER0 IY0
+transmission T R AE0 N Z M IH1 SH AX N
+travel T R AE1 V AX L
+treasure T R EH1 ZH ER0
+trouble T R AH1 B AX L
+tunnel T AH1 N AX L
+uncle AH1 NG K AX L
+unless AX N L EH1 S
+usual Y UW1 ZH UW0 AX L
+vehicle V IY1 AX K AX L
+velocity V AX L AA1 S AX T IY0
+vessel V EH1 S AX L
+view V Y UW1
+village V IH1 L AX JH
+vision V IH1 ZH AX N
+warning W AO1 R N IH0 NG
+weather W EH1 DH ER0
+weight W EY1 T
+welcome W EH1 L K AX M
+whisper W IH1 S P ER0
+whistle W IH1 S AX L
+winter W IH1 N T ER0
+wolf W UH1 L F
+worry W ER1 IY0
+worth W ER1 TH
+yellow Y EH1 L OW0
+yesterday Y EH1 S T ER0 D EY2
+"#

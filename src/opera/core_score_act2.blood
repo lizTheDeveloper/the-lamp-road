@@ -1,0 +1,206 @@
+/// Score, Act II — The Cradle. Awe without rhythm for the shell, Cradle's glass keeping time with
+/// its speech, the road motif one dead lantern at a time, the rhyme very soft in the cabin, then
+/// Rook's march at full weight, the chase, and one long chord.
+namespace bloodshot.opera
+
+pub fn cue_act2(c: ScoreCue) -> Vec<f32> {
+    if c.id.starts_with("a2s1") { return a2s1_eggshell(c) }
+    if c.id.starts_with("a2s2") { return a2s2_cradle_wakes(c) }
+    if c.id.starts_with("a2s3") { return a2s3_dead_road(c) }
+    if c.id.starts_with("a2s4") { return a2s4_sensor_fault(c) }
+    a2s5_break_the_shell(c)
+}
+
+/// One slow chord: voices low to high, a choir with strings above and a hum below.
+priv fn awe_chord(mut d: Desk, t: f64, dur: f64, notes: [f32; 6], db: f32) {
+    d.note(SUB, Note { t, dur, midi: notes[0] - 12.0, db: db - 1.0, att: 3.0, rel: 4.0, arc: 0.8 })
+    d.note(HUM, Note { t, dur, midi: notes[0], db: db - 2.0, att: 3.5, rel: 4.0, arc: 0.9, pan: -0.2 })
+    d.note(HUM, Note { t, dur, midi: notes[1], db: db - 3.0, att: 3.5, rel: 4.0, arc: 0.9, pan: 0.2 })
+    d.note(CHOIR, Note { t, dur, midi: notes[2], db: db - 2.0, att: 3.5, rel: 4.0, arc: 1.0, pan: -0.3, bright: 0.1, bloom: 0.5 })
+    d.note(CHOIR, Note { t, dur, midi: notes[3], db: db - 2.0, att: 3.5, rel: 4.0, arc: 1.0, pan: 0.3, bright: 0.1, bloom: 0.5 })
+    d.note(CHOIR, Note { t, dur, midi: notes[4], db: db - 3.0, att: 3.5, rel: 4.0, arc: 1.0, pan: -0.1, bright: 0.1, bloom: 0.5 })
+    d.note(STRINGS, Note { t: t + 0.6, dur: dur - 0.6, midi: notes[5], db: db - 6.0, att: 4.0, rel: 4.0, arc: 1.0, bright: 0.1, vib: 4.0 })
+    d.note(STRINGS, Note { t: t + 0.6, dur: dur - 0.6, midi: notes[5] + 12.0, db: db - 11.0, att: 4.0, rel: 4.0, arc: 1.0, bright: 0.0, vib: 0.0 })
+}
+
+/// Awe. Slow choir-like pads, no rhythm at all.
+priv fn a2s1_eggshell(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 6.5
+    d.hall_gain = 0.62
+    let first = c.first()
+    let chords: [[f32; 6]; 4] = [
+        [38.0, 45.0, 57.0, 64.0, 65.0, 69.0],
+        [34.0, 46.0, 53.0, 62.0, 65.0, 69.0],
+        [41.0, 48.0, 57.0, 60.0, 65.0, 72.0],
+        [36.0, 43.0, 55.0, 62.0, 67.0, 74.0],
+    ]
+    let step = std.num.max<f64>(7.5, first / 2.0)
+    let t: f64 = 0.4
+    let k: u64 = 0
+    while t < c.len - 3.0 {
+        // The shell fills the frame before anyone speaks: the second chord is the largest.
+        let db: f32 = if t + step * 0.5 < first { if k == 1 { -17.0 } else { -20.0 } } else { -25.0 }
+        awe_chord(mut d, t, std.num.min<f64>(step + 2.5, c.len + 3.0 - t), chords[k % 4], db)
+        if k == 1 { d.bronze(t + 1.0, step * 0.5, step + 1.0, 81.0, -34.0, 0.25) }
+        t += step
+        k += 1
+    }
+    d.finish()
+}
+
+/// Glassy, slow pulses that keep time with Cradle's speech.
+priv fn a2s2_cradle_wakes(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 5.0
+    d.hall_gain = 0.55
+    d.note(HUM, Note { t: 0.3, dur: c.len, midi: 38.0, db: -29.0, att: 4.0, rel: 5.0 })
+    d.note(HUM, Note { t: 0.3, dur: c.len, midi: 45.0, db: -31.0, att: 4.0, rel: 5.0 })
+    d.note(SUB, Note { t: 0.3, dur: c.len, midi: 26.0, db: -25.0, att: 4.0, rel: 5.0 })
+    // The light wakes.
+    d.glass(GlassNote { t: 0.2, midi: 74.0, db: -24.0, attack_ms: 900.0, decay: 3.0, detune: 6.0, tone: 0.3, send: 0.8 })
+    // One pulse on each thing Cradle says: stacked fifths, a step higher each time, like counting.
+    let steps: [f32; 6] = [62.0, 64.0, 67.0, 69.0, 71.0, 74.0]
+    let count: u64 = 0
+    for i in 0..c.lines.len() {
+        if c.lines[i].speaker != "CRADLE" { continue }
+        for t in c.sentences(i) {
+            let midi = steps[count % 6]
+            d.glass(GlassNote { t, midi, db: -22.0, pan: -0.25, attack_ms: 30.0, decay: 2.4, tone: 0.3, send: 0.7 })
+            d.glass(GlassNote { t: t + 0.04, midi: midi + 7.0, db: -24.0, pan: 0.25, attack_ms: 30.0, decay: 2.4, tone: 0.3, send: 0.7 })
+            d.note(SUB, Note { t, dur: 0.5, midi: 38.0, db: -24.0, att: 0.03, rel: 0.9 })
+            count += 1
+        }
+    }
+    // "It ate my home."
+    let wren = c.at("WREN", 0, 0.6)
+    d.chord(STRINGS, 50.0, true, Note { t: wren - 0.2, dur: 4.5, db: -27.0, att: 1.2, rel: 3.0, arc: 0.7, bright: 0.1 })
+    d.finish()
+}
+
+/// The road motif: single notes, one for each lantern we pass, far apart.
+priv fn a2s3_dead_road(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 6.0
+    d.hall_gain = 0.6
+    d.note(SUB, Note { t: 0.3, dur: c.len, midi: 26.0, db: -25.0, att: 4.0, rel: 5.0 })
+    d.air(0.2, c.len + 2.0, 0.5, 200.0, 1600.0, -46.0)
+    let found = c.at("PELL", 2, 0.85)
+    let gap = std.num.max<f64>(4.6, (found - 1.5) / 8.0)
+    let t: f64 = 1.5
+    let k: u64 = 0
+    // The theme in the minor, a note at a time, an octave below where it will one day be sung.
+    while t < found - 1.0 && k < 9 {
+        let midi = theme_midi(k, 62.0, true)
+        d.lamp(t, midi, -21.0, gap * 0.8)
+        d.bronze(t, gap * 0.4, gap * 0.9, midi + 12.0, -39.0, if (k & 1) == 0 { -0.3 } else { 0.3 })
+        t += gap
+        k += 1
+    }
+    // One lantern still glows, far down the line.
+    d.glass(GlassNote { t: std.num.min<f64>(t, found - 0.5), midi: 93.0, db: -30.0, attack_ms: 400.0, decay: 3.5, tone: 0.2, send: 0.9 })
+    // "...and found us."
+    d.note(STRINGS, Note { t: found + 0.5, dur: c.len - found - 0.5, midi: 38.0, db: -24.0, att: 2.5, rel: 3.0, arc: 0.6, bright: 0.1, trem: 0.3 })
+    d.note(STRINGS, Note { t: found + 0.5, dur: c.len - found - 0.5, midi: 39.0, db: -27.0, att: 2.5, rel: 3.0, arc: 0.6, bright: 0.1, trem: 0.3 })
+    d.finish()
+}
+
+/// The rhyme tune, very soft, on the music box.
+priv fn a2s4_sensor_fault(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.6
+    let b = MusicBox { eighth: 0.36, db: -27.0, tone: 0.4 }
+    let wren = c.at("WREN", 0, 0.15)
+    let t = d.rhyme(wren + 1.2, 0, b)
+    let _ = d.rhyme(t + 0.5, 1, b)
+    // Under the captain's two words in the log: one held note, then the one below it.
+    let idris = c.at("IDRIS", 1, 0.35)
+    let idris_end = c.end_of("IDRIS", 1, 0.6)
+    let half = (idris_end - idris) * 0.5
+    d.note(STRINGS, Note { t: idris + 0.5, dur: half, midi: 50.0, db: -27.0, att: 1.5, rel: 2.0, vib: 5.0, bright: 0.1 })
+    d.note(STRINGS, Note { t: idris + 0.5 + half, dur: half + 1.0, midi: 48.0, db: -27.0, att: 1.2, rel: 2.5, vib: 5.0, bright: 0.1 })
+    let twice = c.at("IDRIS", 2, 0.7)
+    t = d.rhyme(twice + 0.3, 2, b)
+    let _ = d.rhyme(t + 0.5, 3, b)
+    // "I want to be the one who fires."
+    let fires = c.at("WREN", 2, 0.85)
+    d.note(STRINGS, Note { t: fires, dur: c.len - fires, midi: 38.0, db: -27.0, att: 2.0, rel: 3.0, bright: 0.05 })
+    d.note(STRINGS, Note { t: fires + 0.6, dur: c.len - fires, midi: 53.0, db: -29.0, att: 2.0, rel: 3.0, bright: 0.05 })
+    d.finish()
+}
+
+/// Short bowed eighths on one chord: `root` is the bass note.
+pub fn drive_bar(mut d: Desk, t: f64, eighth: f64, root: f32, minor: bool, db: f32) {
+    let third: f32 = if minor { 15.0 } else { 16.0 }
+    let fig: [f32; 8] = [0.0, 12.0, 7.0, 12.0, third, 12.0, 7.0, 12.0]
+    for k in 0u64..8u64 {
+        let accent: f32 = if k == 0 { 2.0 } else if k == 4 { 1.0 } else { 0.0 }
+        d.note(STRINGS, Note { t: t + k.to_f64() * eighth, dur: eighth * 0.55, midi: root + fig[k], db: db + accent, att: 0.012, rel: 0.16, bright: 0.6, bloom: 0.2, vib: 0.0, detune: 6.0, send: 0.35, pan: if (k & 1) == 0 { -0.3 } else { 0.3 } })
+    }
+    d.note(STRINGS, Note { t, dur: eighth * 7.0, midi: root - 12.0, db: db - 1.0, att: 0.03, rel: 0.3, bright: 0.3, vib: 0.0 })
+}
+
+/// Rook's march at full weight, then drums for the chase, then one long held chord.
+priv fn a2s5_break_the_shell(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.8
+    let fire = c.end_of("ROOK", 2, 0.4)
+    let chase = c.end_of("WREN", 0, 0.55)
+    let luggage = c.at("CRADLE", 1, 0.93)
+    d.march(0.5, fire, March { beat: 0.86, db: -18.0 })
+    d.brass(0.5, 2.0, 6.0, 38.0, -24.0, 7.0)
+    // "Break the shell."
+    d.drum(fire + 0.1, 38.0, 1.6, -13.0)
+    d.brass(fire + 0.1, 1.2, std.num.max<f64>(3.0, chase - fire), 38.0, -19.0, 7.0)
+    let eighth: f64 = 0.21
+    let bar = eighth * 8.0
+    let t = fire + 0.1
+    while t + bar < chase {
+        drive_bar(mut d, t, eighth, 38.0, true, -24.0)
+        t += bar
+    }
+    // The chase: drums, the drive, and the theme in the minor climbing over them.
+    let chord_at = std.num.max<f64>(chase + 8.0, luggage - 8.0)
+    let bars = std.num.max<u64>(4, ((chord_at - chase) / bar).to_u64())
+    let roots: [f32; 4] = [38.0, 34.0, 43.0, 45.0]
+    let minor: [bool; 4] = [true, false, true, false]
+    for b in 0..bars {
+        let at = chase + b.to_f64() * bar
+        let lift = 4.0 * b.to_f32() / bars.to_f32()
+        drive_bar(mut d, at, eighth, roots[b % 4], minor[b % 4], -20.0 + lift)
+        for s in 0u64..16u64 {
+            let x = at + s.to_f64() * eighth * 0.5
+            if s == 0 || s == 6 || s == 10 { d.drum(x, 40.0, 0.5, -15.0 + lift) }
+            if s == 3 || s == 8 || s == 12 || (s == 14 && (b & 1) == 1) { d.drum(x, 72.0, 0.25, -19.0 + lift) }
+        }
+    }
+    let note_len = (chord_at - chase) / 8.0
+    for k in 0u64..8u64 {
+        let midi = theme_midi(k, 62.0, true)
+        let x = chase + k.to_f64() * note_len
+        d.note(HORN, Note { t: x, dur: note_len * 0.95, midi, db: -18.0 + 0.4 * k.to_f32(), att: 0.12, rel: 0.5, bright: 0.45, bloom: 0.4, vib: 3.0, pan: -0.2 })
+        d.note(STRINGS, Note { t: x, dur: note_len * 0.95, midi: midi + 12.0, db: -22.0 + 0.4 * k.to_f32(), att: 0.1, rel: 0.5, bright: 0.5, vib: 6.0, pan: 0.2 })
+    }
+    // The jump, and one long chord under the last bloom. It is nearly gone by Cradle's line.
+    d.air(chord_at - 2.2, 2.6, 0.85, 300.0, 5000.0, -29.0)
+    d.drum(chord_at, 36.0, 2.0, -12.0)
+    let hold = std.num.max<f64>(4.0, luggage - chord_at - 0.5)
+    let last: [f32; 6] = [38.0, 45.0, 57.0, 62.0, 65.0, 76.0]
+    for k in 0u64..6u64 {
+        d.note(if k < 2 { HUM } else if k < 5 { CHOIR } else { STRINGS }, Note {
+            t: chord_at, dur: hold, midi: last[k], db: -19.0 - (if k == 5 { 5.0 } else { 0.0 }), att: 0.3, rel: 3.5, bright: 0.3, bloom: 0.0
+            pan: if (k & 1) == 0 { -0.3 } else { 0.3 }
+        })
+    }
+    d.note(SUB, Note { t: chord_at, dur: hold, midi: 26.0, db: -18.0, att: 0.1, rel: 3.0 })
+    let stem = d.finish()
+    stem_ramp(mut stem, chord_at + 0.5, chord_at + hold, 1.0, 0.25)
+    // Luggage: two dry notes, a fifth falling.
+    let e = Desk.new(c.len, c.seed + 1)
+    e.hall_s = 2.0
+    let after = c.end_of("CRADLE", 1, 0.98)
+    e.glass(GlassNote { t: after + 0.35, midi: 69.0, db: -25.0, decay: 0.7, tone: 0.4, send: 0.2 })
+    e.glass(GlassNote { t: after + 0.75, midi: 62.0, db: -25.0, decay: 0.9, tone: 0.4, send: 0.2 })
+    stem_add(mut stem, e.finish())
+    move stem
+}

@@ -1,0 +1,114 @@
+/// Opera kit · shared pieces for the stellar part: soft glow volumes, flat HDR ink, and a few
+/// kitbash solids.
+namespace bloodshot.opera_kit
+
+/// A soft ball of light for `Material3D.medium`: emission density falls from 1 at the centre
+/// to 0 at the face of the box, as (1 - r^2)^power. Draw it with `stellar_halo`.
+pub fn stellar_halo_volume(mut g: bloodshot.Geometry3D, power: f32) -> bloodshot.VolId fails { bloodshot.Error } {
+    let n = 40u32
+    let vol = bloodshot.Vol3D.new(n, n, n)?
+    for z in 0u32..n {
+        for y in 0u32..n {
+            for x in 0u32..n {
+                let fx = (x.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fy = (y.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let fz = (z.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+                let r2 = fx * fx + fy * fy + fz * fz
+                let d = if r2 < 1.0 { std.f32.pow(1.0 - r2, power) } else { 0.0 }
+                vol.set(x, y, z, 0.0, 0.0, d, 1.0)
+            }
+        }
+    }
+    g.volume(vol, bloodshot.VolFormat3D.Rgba16Float)?
+}
+
+/// A cube spanning -1..1 for volumes: 12 triangles, so the tracer takes its fast path.
+pub fn stellar_volume_box() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-1.0, -1.0, -1.0), v(1.0, 1.0, 1.0), 1.0)
+    m
+}
+
+/// A soft round halo: an emissive volume of `radius` at `center`; `radiance` is roughly what
+/// you see through its middle. Smooth and noise-free, but the costliest thing in the kit
+/// when it fills the frame (a halo covering a third of a 960x540 frame adds tens of ms), and
+/// two halo boxes must never overlap (they do not add; the overlap shows as hard panels).
+/// Small bright things should rely on the grade's bloom instead.
+pub fn stellar_halo(mut s: bloodshot.Scene3D, box: bloodshot.MeshId, vol: bloodshot.VolId, center: bloodshot.V3, radius: f32, radiance: bloodshot.V3) {
+    let m = std.num.max<f32>(radiance.x, std.num.max<f32>(radiance.y, radiance.z))
+    if !(m > 1.0e-4) || !(radius > 0.0) { return }
+    s.instance(box, bloodshot.Transform3D.at(center).scaled(radius, radius, radius), bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), ior: 1.0, transmission: 1.0
+        medium: bloodshot.Medium3D {
+            volume: vol, half_extent: v(1.0, 1.0, 1.0), majorant: 8.0 / radius
+            emit_color: radiance.mul(1.0 / m), emit_scale: m / radius
+        }
+    })
+}
+
+/// Flat unlit colour. HDR values bloom like an emitter but cost no light sampling and cast
+/// no light: use it for lamps and fire that only need to be seen.
+pub fn stellar_ink(e: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 1.0, print_color: e, print_mix: 1.0, specular_weight: 0.0, shadow_group: 9u8 }
+}
+
+/// Axis-aligned box by centre and size.
+pub fn stellar_box(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3) {
+    let h = size.mul(0.5)
+    m.push_box(c.sub(h), c.add(h), 1.0)
+}
+
+priv fn quad_out(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, inside: bloodshot.V3) {
+    let n0 = b.sub(a).cross(d.sub(a)).unit()
+    let mid = a.add(b).add(c).add(d).mul(0.25)
+    let flip = n0.dot(mid.sub(inside)) < 0.0
+    let n = if flip { n0.mul(-1.0) } else { n0 }
+    let base = m.positions.len()
+    m.vertex(a, n, 0.0, 0.0)
+    m.vertex(b, n, 1.0, 0.0)
+    m.vertex(c, n, 1.0, 1.0)
+    m.vertex(d, n, 0.0, 1.0)
+    if flip {
+        m.triangle(base, base + 2u64, base + 1u64)
+        m.triangle(base, base + 3u64, base + 2u64)
+    } else {
+        m.triangle(base, base + 1u64, base + 2u64)
+        m.triangle(base, base + 2u64, base + 3u64)
+    }
+}
+
+/// A tapered box along Z: a (w0 x h0) rectangle centred on `c0` joined to a (w1 x h1)
+/// rectangle centred on `c1`. Flat-shaded. Wedges, prows, fins.
+pub fn stellar_taper(mut m: bloodshot.Mesh3D, c0: bloodshot.V3, w0: f32, h0: f32, c1: bloodshot.V3, w1: f32, h1: f32) {
+    let a0 = c0.add(v(-w0 * 0.5, -h0 * 0.5, 0.0))
+    let b0 = c0.add(v(w0 * 0.5, -h0 * 0.5, 0.0))
+    let d0 = c0.add(v(w0 * 0.5, h0 * 0.5, 0.0))
+    let e0 = c0.add(v(-w0 * 0.5, h0 * 0.5, 0.0))
+    let a1 = c1.add(v(-w1 * 0.5, -h1 * 0.5, 0.0))
+    let b1 = c1.add(v(w1 * 0.5, -h1 * 0.5, 0.0))
+    let d1 = c1.add(v(w1 * 0.5, h1 * 0.5, 0.0))
+    let e1 = c1.add(v(-w1 * 0.5, h1 * 0.5, 0.0))
+    let mid = c0.add(c1).mul(0.5)
+    quad_out(mut m, a0, b0, d0, e0, mid)
+    quad_out(mut m, a1, b1, d1, e1, mid)
+    quad_out(mut m, a0, b0, b1, a1, mid)
+    quad_out(mut m, e0, d0, d1, e1, mid)
+    quad_out(mut m, a0, e0, e1, a1, mid)
+    quad_out(mut m, b0, d0, d1, b1, mid)
+}
+
+/// A capped tube or cone between two points.
+pub fn stellar_tube(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32, segs: u64) {
+    m.push_tube(a, b, bloodshot.TubeOptions { r0, r1, segments: segs, cap: true })
+}
+
+/// A body of revolution about the Z axis from (z, radius) pairs, nose to tail.
+pub fn stellar_spindle(mut m: bloodshot.Mesh3D, zs: [f32], rs: [f32], segs: u64) {
+    let n = zs.len
+    if n < 2u64 { return }
+    for i in 0u64..(n - 1u64) {
+        m.push_tube(v(0.0, 0.0, zs[i]), v(0.0, 0.0, zs[i + 1u64]), bloodshot.TubeOptions {
+            r0: rs[i], r1: rs[i + 1u64], segments: segs, cap: i == 0u64 || i == n - 2u64
+        })
+    }
+}

@@ -1,0 +1,356 @@
+/// Speech synthesizer phone inventory (`Phone`, `PhoneKind`, `PhoneTok`): the 41 ARPAbet phones of
+/// General American English plus silence, each with formant targets (F1-F3 centre and bandwidth),
+/// place-of-articulation locus and pull for coarticulation, source levels (voicing, voice bar,
+/// aspiration), a three-band + bypass frication/burst spectrum, and Klatt (1979) inherent and
+/// minimum durations in milliseconds. All frequencies are for an adult male tract (scale 1.0).
+namespace bloodshot
+
+@derive(Eq, Copy, Show)
+pub enum PhoneKind {
+    Silence
+    Vowel
+    Diphthong
+    Glide
+    Liquid
+    Nasal
+    Fricative
+    Stop
+    Affricate
+    Aspirate
+    Flap
+}
+
+/// One phone's acoustic recipe. Amplitudes are linear (1.0 = a full vowel).
+pub struct Phone {
+    priv name: str
+    priv kind: PhoneKind
+    priv voiced: bool = true
+    priv f: [f32; 3] = [500.0, 1500.0, 2500.0]
+    priv b: [f32; 3] = [60.0, 90.0, 150.0]
+    priv f_end: [f32; 3] = [500.0, 1500.0, 2500.0]
+    priv locus: [f32; 3] = [500.0, 1500.0, 2500.0]
+    priv pull: [f32; 3] = [1.0, 1.0, 1.0]
+    priv rank: u8 = 1u8
+    priv t_ext: f32 = 50.0
+    priv t_int: f32 = 50.0
+    priv amp_t: f32 = 20.0
+    priv av: f32 = 0.0
+    priv bar: f32 = 0.0
+    priv asp: f32 = 0.0
+    priv fric: [f32; 4] = [0.0; 4]
+    priv fric_hz: [f32; 3] = [2500.0, 4000.0, 6000.0]
+    priv fric_bw: [f32; 3] = [800.0, 1200.0, 2000.0]
+    priv burst_ms: f32 = 0.0
+    priv vot_ms: f32 = 0.0
+    priv dur: f32 = 100.0
+    priv min_dur: f32 = 50.0
+    priv nasal: f32 = 0.0
+}
+
+/// A phone in an utterance: table index, lexical stress (0 none, 1 primary, 2 secondary), the word it
+/// belongs to, and the break that follows it (see `BRK_*`).
+@derive(Copy)
+pub struct PhoneTok {
+    priv ph: u8 = 0u8
+    priv stress: u8 = 0u8
+    priv word: u32 = 0u32
+    priv brk: u8 = 0u8
+    priv word_start: bool = false
+    priv word_end: bool = false
+    priv func: bool = false
+    priv dur_ms: f32 = 0.0
+    priv pause_ms: f32 = 0.0
+    priv emph: bool = false
+    priv long: f32 = 1.0
+    priv gain: f32 = 1.0
+}
+
+pub const BRK_NONE: u8 = 0u8
+pub const BRK_WORD: u8 = 1u8
+pub const BRK_COMMA: u8 = 2u8
+pub const BRK_SEMI: u8 = 3u8
+pub const BRK_DASH: u8 = 4u8
+pub const BRK_ELLIPSIS: u8 = 5u8
+pub const BRK_PERIOD: u8 = 6u8
+pub const BRK_EXCLAIM: u8 = 7u8
+pub const BRK_QUESTION: u8 = 8u8
+pub const BRK_QUESTION_WH: u8 = 9u8
+
+pub const PH_SIL: u8 = 0u8
+pub const PH_AA: u8 = 1u8
+pub const PH_AE: u8 = 2u8
+pub const PH_AH: u8 = 3u8
+pub const PH_AO: u8 = 4u8
+pub const PH_AW: u8 = 5u8
+pub const PH_AX: u8 = 6u8
+pub const PH_AY: u8 = 7u8
+pub const PH_EH: u8 = 8u8
+pub const PH_ER: u8 = 9u8
+pub const PH_EY: u8 = 10u8
+pub const PH_IH: u8 = 11u8
+pub const PH_IY: u8 = 12u8
+pub const PH_OW: u8 = 13u8
+pub const PH_OY: u8 = 14u8
+pub const PH_UH: u8 = 15u8
+pub const PH_UW: u8 = 16u8
+pub const PH_B: u8 = 17u8
+pub const PH_CH: u8 = 18u8
+pub const PH_D: u8 = 19u8
+pub const PH_DH: u8 = 20u8
+pub const PH_DX: u8 = 21u8
+pub const PH_F: u8 = 22u8
+pub const PH_G: u8 = 23u8
+pub const PH_HH: u8 = 24u8
+pub const PH_JH: u8 = 25u8
+pub const PH_K: u8 = 26u8
+pub const PH_L: u8 = 27u8
+pub const PH_M: u8 = 28u8
+pub const PH_N: u8 = 29u8
+pub const PH_NG: u8 = 30u8
+pub const PH_P: u8 = 31u8
+pub const PH_R: u8 = 32u8
+pub const PH_S: u8 = 33u8
+pub const PH_SH: u8 = 34u8
+pub const PH_T: u8 = 35u8
+pub const PH_TH: u8 = 36u8
+pub const PH_V: u8 = 37u8
+pub const PH_W: u8 = 38u8
+pub const PH_Y: u8 = 39u8
+pub const PH_Z: u8 = 40u8
+pub const PH_ZH: u8 = 41u8
+pub const PH_Q: u8 = 42u8
+pub const PH_COUNT: u64 = 43
+
+priv const LOC_LAB: [f32; 3] = [220.0, 700.0, 2100.0]
+priv const PULL_LAB: [f32; 3] = [0.25, 0.70, 0.60]
+priv const LOC_ALV: [f32; 3] = [220.0, 1800.0, 2700.0]
+priv const PULL_ALV: [f32; 3] = [0.25, 0.45, 0.50]
+priv const LOC_VEL: [f32; 3] = [220.0, 2300.0, 2100.0]
+priv const PULL_VEL: [f32; 3] = [0.25, 0.75, 0.40]
+priv const LOC_PAL: [f32; 3] = [250.0, 1900.0, 2600.0]
+priv const PULL_PAL: [f32; 3] = [0.30, 0.40, 0.50]
+priv const LOC_DEN: [f32; 3] = [280.0, 1400.0, 2600.0]
+priv const PULL_DEN: [f32; 3] = [0.30, 0.50, 0.60]
+
+priv fn phone_vowel(name: str, f: [f32; 3], b: [f32; 3], dur: f32, min_dur: f32) -> Phone {
+    Phone { name: name.clone(), kind: .Vowel, f, b, f_end: f, locus: f, av: 1.0, dur, min_dur }
+}
+
+priv fn phone_diph(name: str, f: [f32; 3], f_end: [f32; 3], b: [f32; 3], dur: f32, min_dur: f32) -> Phone {
+    Phone { name: name.clone(), kind: .Diphthong, f, b, f_end, locus: f, av: 1.0, dur, min_dur }
+}
+
+priv fn phone_son(name: str, kind: PhoneKind, f: [f32; 3], b: [f32; 3], t_ext: f32, dur: f32, min_dur: f32) -> Phone {
+    let rank: u8 = if kind == PhoneKind.Glide { 4u8 } else { 5u8 }
+    Phone {
+        name: name.clone(), kind, f, b, f_end: f, locus: f, pull: [0.25, 0.22, 0.25], rank
+        t_ext, t_int: 30.0, amp_t: 20.0, av: 0.72, dur, min_dur
+    }
+}
+
+priv fn phone_nasal(name: str, f: [f32; 3], locus: [f32; 3], pull: [f32; 3], dur: f32, min_dur: f32) -> Phone {
+    Phone {
+        name: name.clone(), kind: .Nasal, f, b: [50.0, 250.0, 300.0], f_end: f, locus
+        // The mouth stays open into a nasal: F1 barely falls, unlike into a stop.
+        pull: [0.8, pull[1], pull[2]], rank: 7u8
+        t_ext: 40.0, t_int: 16.0, amp_t: 10.0, av: 1.05, dur, min_dur, nasal: 1.0
+    }
+}
+
+@derive(Copy)
+priv struct FricShape {
+    hz: [f32; 3]
+    bw: [f32; 3]
+    amp: [f32; 4]
+}
+
+priv fn fric_scaled(s: FricShape, k: f32) -> [f32; 4] {
+    [s.amp[0] * k, s.amp[1] * k, s.amp[2] * k, s.amp[3] * k]
+}
+
+priv fn phone_fric(name: str, voiced: bool, f: [f32; 3], locus: [f32; 3], pull: [f32; 3], s: FricShape, dur: f32, min_dur: f32) -> Phone {
+    let k: f32 = if voiced { 0.72 } else { 1.0 }
+    let b: [f32; 3] = if voiced { [70.0, 80.0, 170.0] } else { [200.0, 100.0, 200.0] }
+    Phone {
+        name: name.clone(), kind: .Fricative, voiced, f, b, f_end: f
+        locus: [330.0, locus[1], locus[2]], pull: [0.5, pull[1], pull[2]], rank: 8u8
+        t_ext: 45.0, t_int: 30.0, amp_t: 22.0
+        av: if voiced { 0.55 } else { 0.0 }, bar: if voiced { 0.10 } else { 0.0 }
+        fric: fric_scaled(s, k), fric_hz: s.hz, fric_bw: s.bw, dur, min_dur
+    }
+}
+
+@derive(Copy)
+priv struct StopShape {
+    t_ext: f32
+    burst_ms: f32
+    vot_ms: f32
+    dur: f32
+    min_dur: f32
+}
+
+priv fn phone_stop(name: str, voiced: bool, f: [f32; 3], locus: [f32; 3], pull: [f32; 3], s: FricShape, t: StopShape) -> Phone {
+    let k: f32 = if voiced { 0.75 } else { 1.0 }
+    let b: [f32; 3] = if voiced { [60.0, 110.0, 150.0] } else { [250.0, 140.0, 250.0] }
+    Phone {
+        name: name.clone(), kind: .Stop, voiced, f, b, f_end: f, locus, pull, rank: 9u8
+        t_ext: t.t_ext, t_int: 20.0, amp_t: 6.0, bar: if voiced { 0.30 } else { 0.0 }
+        fric: fric_scaled(s, k), fric_hz: s.hz, fric_bw: s.bw
+        burst_ms: t.burst_ms, vot_ms: t.vot_ms, dur: t.dur, min_dur: t.min_dur
+    }
+}
+
+/// Builds the phone table, indexed by the `PH_*` constants.
+pub fn phone_table() -> Vec<Phone> {
+    let t: Vec<Phone> = Vec.with_capacity(PH_COUNT)
+    t.push(Phone { name: "_", kind: .Silence, voiced: false, rank: 0u8, amp_t: 8.0, dur: 200.0, min_dur: 20.0 })
+    // Vowels: Peterson-Barney / Klatt targets, Klatt 1979 inherent and minimum durations.
+    t.push(phone_vowel("AA", [730.0, 1100.0, 2500.0], [110.0, 70.0, 160.0], 240.0, 100.0))
+    t.push(phone_vowel("AE", [680.0, 1720.0, 2430.0], [70.0, 130.0, 250.0], 230.0, 80.0))
+    t.push(phone_vowel("AH", [640.0, 1200.0, 2500.0], [80.0, 60.0, 140.0], 140.0, 60.0))
+    t.push(phone_vowel("AO", [590.0, 880.0, 2500.0], [90.0, 90.0, 90.0], 240.0, 100.0))
+    t.push(phone_diph("AW", [720.0, 1250.0, 2550.0], [440.0, 950.0, 2350.0], [90.0, 80.0, 140.0], 260.0, 100.0))
+    t.push(phone_vowel("AX", [520.0, 1400.0, 2500.0], [70.0, 80.0, 140.0], 120.0, 60.0))
+    t.push(phone_diph("AY", [760.0, 1150.0, 2550.0], [460.0, 1850.0, 2550.0], [100.0, 80.0, 200.0], 250.0, 150.0))
+    t.push(phone_vowel("EH", [550.0, 1800.0, 2500.0], [60.0, 90.0, 200.0], 150.0, 70.0))
+    t.push(phone_vowel("ER", [480.0, 1300.0, 1650.0], [90.0, 70.0, 110.0], 180.0, 80.0))
+    t.push(phone_diph("EY", [490.0, 1900.0, 2550.0], [350.0, 2150.0, 2700.0], [65.0, 100.0, 200.0], 190.0, 100.0))
+    t.push(phone_vowel("IH", [400.0, 1900.0, 2570.0], [50.0, 100.0, 140.0], 135.0, 40.0))
+    t.push(phone_vowel("IY", [285.0, 2250.0, 2960.0], [45.0, 150.0, 300.0], 155.0, 55.0))
+    t.push(phone_diph("OW", [550.0, 1050.0, 2350.0], [420.0, 850.0, 2300.0], [80.0, 70.0, 80.0], 220.0, 80.0))
+    t.push(phone_diph("OY", [560.0, 900.0, 2400.0], [380.0, 1900.0, 2500.0], [80.0, 60.0, 130.0], 280.0, 150.0))
+    t.push(phone_vowel("UH", [450.0, 1050.0, 2300.0], [80.0, 100.0, 80.0], 160.0, 60.0))
+    t.push(phone_vowel("UW", [320.0, 900.0, 2250.0], [65.0, 110.0, 140.0], 210.0, 70.0))
+
+    let s_b = FricShape { hz: [800.0, 1800.0, 4000.0], bw: [800.0, 1500.0, 3000.0], amp: [0.52, 0.28, 0.13, 0.38] }
+    let s_t = FricShape { hz: [3800.0, 5500.0, 7500.0], bw: [1500.0, 2000.0, 2500.0], amp: [0.50, 0.68, 0.46, 0.05] }
+    let s_k = FricShape { hz: [2000.0, 3500.0, 5500.0], bw: [500.0, 1200.0, 2000.0], amp: [1.55, 0.18, 0.06, 0.0] }
+    let s_s = FricShape { hz: [5200.0, 6800.0, 8500.0], bw: [1200.0, 1800.0, 2500.0], amp: [0.55, 0.47, 0.28, 0.01] }
+    let s_sh = FricShape { hz: [2600.0, 3800.0, 5500.0], bw: [700.0, 1200.0, 2000.0], amp: [0.85, 0.75, 0.40, 0.0] }
+    let s_ch = FricShape { hz: [2900.0, 4300.0, 6000.0], bw: [600.0, 1000.0, 1800.0], amp: [0.60, 0.60, 0.35, 0.0] }
+    let s_f = FricShape { hz: [1500.0, 4000.0, 7500.0], bw: [1500.0, 2500.0, 3000.0], amp: [0.05, 0.03, 0.02, 0.10] }
+    let s_th = FricShape { hz: [6000.0, 3000.0, 1400.0], bw: [3000.0, 2000.0, 1000.0], amp: [0.10, 0.04, 0.015, 0.10] }
+
+    t.push(phone_stop("B", true, [200.0, 1100.0, 2150.0], LOC_LAB, PULL_LAB, s_b,
+        StopShape { t_ext: 35.0, burst_ms: 8.0, vot_ms: 0.0, dur: 85.0, min_dur: 60.0 }))
+    let ch = Phone {
+        name: "CH", kind: .Affricate, voiced: false, f: [350.0, 1800.0, 2820.0], b: [200.0, 90.0, 300.0]
+        f_end: [350.0, 1800.0, 2820.0], locus: LOC_PAL, pull: PULL_PAL, rank: 9u8, t_ext: 45.0, t_int: 20.0
+        amp_t: 6.0, fric: s_ch.amp, fric_hz: s_ch.hz, fric_bw: s_ch.bw, burst_ms: 70.0, dur: 70.0, min_dur: 50.0
+    }
+    t.push(ch)
+    t.push(phone_stop("D", true, [200.0, 1600.0, 2600.0], LOC_ALV, PULL_ALV, s_t,
+        StopShape { t_ext: 40.0, burst_ms: 8.0, vot_ms: 0.0, dur: 75.0, min_dur: 50.0 }))
+    // DH is nearly a soft dental stop: a clear dip in voicing marks it against a bare vowel.
+    let dh = phone_fric("DH", true, [320.0, 1290.0, 2540.0], LOC_DEN, PULL_DEN, s_th, 55.0, 40.0)
+    dh.av = 0.30
+    dh.bar = 0.22
+    dh.amp_t = 12.0
+    t.push(dh)
+    t.push(Phone {
+        name: "DX", kind: .Flap, f: [300.0, 1600.0, 2600.0], b: [60.0, 100.0, 170.0], f_end: [300.0, 1600.0, 2600.0]
+        locus: LOC_ALV, pull: [0.5, 0.6, 0.6], rank: 9u8, t_ext: 25.0, t_int: 10.0, amp_t: 8.0, av: 0.28, bar: 0.2
+        dur: 28.0, min_dur: 22.0
+    })
+    t.push(phone_fric("F", false, [340.0, 1100.0, 2080.0], LOC_LAB, PULL_LAB, s_f, 100.0, 80.0))
+    t.push(phone_stop("G", true, [200.0, 1990.0, 2850.0], LOC_VEL, PULL_VEL, s_k,
+        StopShape { t_ext: 50.0, burst_ms: 18.0, vot_ms: 0.0, dur: 80.0, min_dur: 60.0 }))
+    t.push(Phone {
+        name: "HH", kind: .Aspirate, voiced: false, rank: 1u8, amp_t: 20.0, asp: 0.58, dur: 95.0, min_dur: 50.0
+    })
+    t.push(Phone {
+        name: "JH", kind: .Affricate, f: [260.0, 1800.0, 2820.0], b: [60.0, 80.0, 270.0]
+        f_end: [260.0, 1800.0, 2820.0], locus: LOC_PAL, pull: PULL_PAL, rank: 9u8, t_ext: 45.0, t_int: 20.0
+        amp_t: 6.0, bar: 0.30, fric: fric_scaled(s_ch, 0.85), fric_hz: s_ch.hz, fric_bw: s_ch.bw
+        burst_ms: 62.0, dur: 70.0, min_dur: 50.0
+    })
+    t.push(phone_stop("K", false, [300.0, 1990.0, 2850.0], LOC_VEL, PULL_VEL, s_k,
+        StopShape { t_ext: 50.0, burst_ms: 20.0, vot_ms: 58.0, dur: 80.0, min_dur: 60.0 }))
+    t.push(phone_son("L", .Liquid, [330.0, 1000.0, 2800.0], [50.0, 100.0, 280.0], 50.0, 80.0, 40.0))
+    t.push(phone_nasal("M", [480.0, 1270.0, 2130.0], LOC_LAB, PULL_LAB, 82.0, 60.0))
+    t.push(phone_nasal("N", [480.0, 1340.0, 2470.0], LOC_ALV, PULL_ALV, 76.0, 50.0))
+    t.push(phone_nasal("NG", [480.0, 2000.0, 2900.0], LOC_VEL, PULL_VEL, 95.0, 60.0))
+    t.push(phone_stop("P", false, [400.0, 1100.0, 2150.0], LOC_LAB, PULL_LAB, s_b,
+        StopShape { t_ext: 35.0, burst_ms: 10.0, vot_ms: 48.0, dur: 90.0, min_dur: 50.0 }))
+    t.push(phone_son("R", .Liquid, [330.0, 1060.0, 1500.0], [70.0, 100.0, 120.0], 80.0, 80.0, 30.0))
+    t.push(phone_fric("S", false, [320.0, 1390.0, 2530.0], LOC_ALV, PULL_ALV, s_s, 105.0, 60.0))
+    t.push(phone_fric("SH", false, [300.0, 1840.0, 2750.0], LOC_PAL, PULL_PAL, s_sh, 105.0, 80.0))
+    t.push(phone_stop("T", false, [400.0, 1600.0, 2600.0], LOC_ALV, PULL_ALV, s_t,
+        StopShape { t_ext: 40.0, burst_ms: 14.0, vot_ms: 55.0, dur: 75.0, min_dur: 50.0 }))
+    t.push(phone_fric("TH", false, [320.0, 1290.0, 2540.0], LOC_DEN, PULL_DEN, s_th, 90.0, 60.0))
+    // V stays strongly voiced throughout, which is what keeps it from sounding like B.
+    let vv = phone_fric("V", true, [320.0, 1100.0, 2080.0], LOC_LAB, PULL_LAB, s_f, 65.0, 45.0)
+    vv.av = 0.72
+    vv.bar = 0.0
+    t.push(vv)
+    t.push(phone_son("W", .Glide, [290.0, 610.0, 2150.0], [50.0, 80.0, 60.0], 55.0, 80.0, 60.0))
+    t.push(phone_son("Y", .Glide, [260.0, 2200.0, 3020.0], [40.0, 250.0, 500.0], 70.0, 80.0, 40.0))
+    t.push(phone_fric("Z", true, [280.0, 1390.0, 2530.0], LOC_ALV, PULL_ALV, s_s, 85.0, 50.0))
+    t.push(phone_fric("ZH", true, [280.0, 1840.0, 2750.0], LOC_PAL, PULL_PAL, s_sh, 70.0, 40.0))
+    // Glottal stop: a brief dip that keeps two vowels apart at a word edge.
+    t.push(Phone { name: "Q", kind: .Silence, voiced: false, rank: 0u8, amp_t: 12.0, dur: 36.0, min_dur: 30.0 })
+    t
+}
+
+/// Whether phone index `ph` is a vowel or diphthong (a syllable nucleus).
+pub fn phone_is_vowel(ph: u8) -> bool {
+    ph >= PH_AA && ph <= PH_UW
+}
+
+/// Whether `ph` is a vowel, glide or liquid (voicing can start straight into it).
+pub fn phone_is_sonorant(ph: u8) -> bool {
+    phone_is_vowel(ph) || ph == PH_L || ph == PH_R || ph == PH_W || ph == PH_Y
+}
+
+pub fn phone_is_voiced(ph: u8) -> bool {
+    !(ph == PH_SIL || ph == PH_CH || ph == PH_F || ph == PH_HH || ph == PH_K || ph == PH_P || ph == PH_S
+        || ph == PH_SH || ph == PH_T || ph == PH_TH)
+}
+
+pub fn phone_is_stop(ph: u8) -> bool {
+    ph == PH_B || ph == PH_D || ph == PH_G || ph == PH_K || ph == PH_P || ph == PH_T
+}
+
+priv const PHONE_NAMES: [str; 43] = [
+    "_", "AA", "AE", "AH", "AO", "AW", "AX", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW",
+    "B", "CH", "D", "DH", "DX", "F", "G", "HH", "JH", "K", "L", "M", "N", "NG", "P", "R", "S", "SH", "T",
+    "TH", "V", "W", "Y", "Z", "ZH", "Q",
+]
+
+pub fn phone_name(ph: u8) -> str {
+    if ph.to_u64() < PH_COUNT { PHONE_NAMES[ph.to_u64()].clone() } else { "?" }
+}
+
+/// Parses one ARPAbet symbol with an optional stress digit (`AA1`, `ER0`, `k`), returning
+/// `(phone, stress)`. An unstressed `AH0` becomes the schwa `AX`. `H` is accepted for `HH`.
+pub fn phone_parse(sym: [u8]) -> Option<(u8, u8)> {
+    let n = sym.len()
+    if n == 0 || n > 4 { return .None }
+    let up: [u8; 4] = [0u8; 4]
+    let m: u64 = 0
+    let stress: u8 = 0u8
+    let has_digit = false
+    for i in 0..n {
+        let c = sym[i]
+        if c >= '0' && c <= '2' {
+            if i + 1 != n { return .None }
+            stress = c - '0'
+            has_digit = true
+        } else {
+            up[m] = if c >= 'a' && c <= 'z' { c - 32u8 } else { c }
+            m += 1
+        }
+    }
+    if m == 0 || m > 2 { return .None }
+    if m == 1 && up[0] == 'H' { return .Some((PH_HH, 0u8)) }
+    for k in 0..PH_COUNT {
+        let name: [u8] = PHONE_NAMES[k]
+        if name.len() == m && name[0] == up[0] && (m == 1 || name[1] == up[1]) {
+            let ph = k.to_u8()
+            if ph == PH_AH && has_digit && stress == 0u8 { return .Some((PH_AX, 0u8)) }
+            if !phone_is_vowel(ph) { return .Some((ph, 0u8)) }
+            return .Some((ph, stress))
+        }
+    }
+    .None
+}

@@ -1,0 +1,286 @@
+/// Act I · the fourth star.
+namespace bloodshot.opera
+
+/// The ring stood on edge: its axis along world Z, so the floor at ring angle PI/2 is the bottom
+/// of the wheel and "up" there is world +Y.
+priv fn ring_on_edge() -> bloodshot.Transform3D {
+    bloodshot.Transform3D { x: v(1.0, 0.0, 0.0), y: v(0.0, 0.0, 1.0), z: v(0.0, -1.0, 0.0), origin: v(0.0, 0.0, 0.0) }
+}
+
+priv const LINDEN_STAR_R: f32 = 2.1
+priv const LINDEN_GOLD: bloodshot.V3 = bloodshot.V3 { x: 22.0, y: 15.5, z: 6.8 }
+
+/// When Tam's message cuts: the last seam closes here.
+priv fn linden_cut(c: Ctx) -> f32 { c.line_end(3, c.len * 0.8) }
+
+/// a1s2: from low on the inner surface, back and out in one slow orbit to the whole wheel.
+priv fn linden_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let p = ring_on_edge()
+    let th = PI * 0.5 - 0.05
+    let eye0 = p.point(bloodshot.opera_kit.ring_city_point(th, 1.2, 0.5))
+    let up0 = p.vector(v(-std.f32.cos(th), 0.0, -std.f32.sin(th)))
+    let fwd0 = p.vector(v(-std.f32.sin(th), 0.0, std.f32.cos(th)))
+    let tgt0 = eye0.add(fwd0.mul(10.0 * std.f32.cos(0.80))).add(up0.mul(10.0 * std.f32.sin(0.80))).add(v(0.0, 0.0, -0.9))
+    let e = glide(span(7.0, linden_cut(c) - 1.5, t))
+    // A slow drift that never stops, under the move.
+    let drift = 0.0035 * t
+    let eye1 = orbit(v(0.0, 0.0, 0.0), 66.0, 0.50 + drift, 0.12)
+    let eye = vmix(eye0.add(fwd0.mul(0.012 * t)).add(up0.mul(0.004 * t)), eye1, e)
+    let tgt = vmix(tgt0, v(0.0, -1.0, 0.0), glide(span(0.0, 0.55, e)))
+    cam(eye, tgt, mixlog(0.0115, 0.034, glide(span(0.05, 0.9, e))))
+}
+
+/// a1s2 · a sun closing like a flower over a city that has turned all its lights on.
+pub fn linden(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, linden_cam(c, c.t), linden_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_VOID, 2.2, 1.0), Budget { bounces: 2u32 }))
+    let cut = linden_cut(c)
+    let o = v(0.0, 0.0, 0.0)
+    let lens = linden_cam(c, c.t)
+    // How far the camera has pulled out: from the street the baked lights carry the city; from
+    // far off they blur to a pale band, so separate points of light take over.
+    let wide = glide(span(7.0, cut - 1.5, c.t))
+    // Petals: a few leaves, then thousands; the bars narrow and the last seam closes on the cut.
+    let close = 0.04 + 0.96 * ramp(5.0, cut - 7.0, c.t)
+    let bars = 1.0 - ramp(cut - 12.0, cut, c.t)
+    let petals = bloodshot.opera_kit.DarkPetals {
+        center: o, radius: LINDEN_STAR_R * 1.3, axis: v(0.22, 0.85, 0.48).unit(), close, bars
+        ember: 1.0 - 0.93 * ramp(cut - 6.0, cut, c.t), tiles: if c.tier >= 2u32 { 320u32 } else { 520u32 }
+    }
+    let light = bloodshot.opera_kit.dark_petals_light(petals)
+    // Gold to amber to deep red as the day dies.
+    let dim = 1.0 - light
+    let day = bloodshot.opera_kit.key_light_color(bloodshot.opera_kit.KeyLight { color: v(1.0, 0.80, 0.52) }, 0.82 * dim)
+    bloodshot.opera_kit.draw_star(mut s, c.t, k.star, bloodshot.opera_kit.StarParams {
+        center: o, radius: LINDEN_STAR_R, radiance: LINDEN_GOLD, halo: if c.volumes(false) { 0.22 * light } else { 0.0 }, halo_radius: 3.4
+    })
+    bloodshot.opera_kit.draw_dark_petals(mut s, c.t, k.dark, petals)
+    red_thread(k, mut s, o, LINDEN_STAR_R * 1.3, linden_cam(c, c.t).eye, ramp(cut - 2.5, cut, c.t))
+    bloodshot.opera_kit.draw_ring_city(mut s, c.t, k.ring, bloodshot.opera_kit.RingCityParams {
+        place: ring_on_edge(), spin: k.ring.downtown - PI * 0.5 + 0.0015 * c.t
+        lights: (0.6 + 1.3 * ramp(0.1, 0.95, dim)) * (1.0 - 0.86 * wide)
+        key: day.mul(7000.0 * (0.004 + 0.996 * light)), fill: vmix(v(0.10, 0.05, 0.04), v(0.42, 0.52, 0.80), light).mul(0.12 + 0.88 * light), fill_dir: v(0.75, -0.45, 0.5), key_radius: LINDEN_STAR_R
+    })
+    // The city seen whole: thousands of lights in districts on the dark inner surface, brighter as the day dies.
+    let gain = wide * (0.20 + 1.0 * ramp(0.15, 0.9, dim))
+    if gain > 0.01 {
+        let ring = ring_on_edge().compose(bloodshot.opera_kit.wl_yaw(k.ring.downtown - PI * 0.5 + 0.0015 * c.t))
+        let n: u64 = if c.tier >= 2u32 { 1500u64 } else { 2600u64 }
+        for i in 0u64..n {
+            // Districts: each light belongs to one of 170 clusters, tight at the centre.
+            let cl = i % 170u64
+            let th = TAU * bloodshot.opera_kit.rnd(31u64, cl, 0u64) + 0.11 * (bloodshot.opera_kit.sgn(32u64, i, 0u64) + bloodshot.opera_kit.sgn(32u64, i, 1u64)) * (0.3 + bloodshot.opera_kit.rnd(31u64, cl, 2u64))
+            let y = 3.4 * bloodshot.opera_kit.sgn(31u64, cl, 1u64) + 0.9 * (bloodshot.opera_kit.sgn(32u64, i, 2u64) + bloodshot.opera_kit.sgn(32u64, i, 3u64)) * (0.3 + bloodshot.opera_kit.rnd(31u64, cl, 3u64))
+            if y.abs() > 3.8 { continue }
+            let at = ring.point(bloodshot.opera_kit.ring_city_point(th, y, 0.04))
+            let d = at.sub(lens.eye).length()
+            let r = std.num.min<f32>(0.085, std.num.max<f32>(0.010, 0.00115 * d))
+            let hue = bloodshot.opera_kit.rnd(32u64, i, 4u64)
+            let col = if hue < 0.62 { v(1.0, 0.70, 0.36) } else if hue < 0.86 { v(1.0, 0.86, 0.66) } else { v(0.66, 0.84, 1.0) }
+            let lv = 1.2 + 7.0 * bloodshot.opera_kit.rnd(32u64, i, 5u64) * bloodshot.opera_kit.rnd(32u64, i, 6u64)
+            s.instance(k.ball, bloodshot.Transform3D.at(at).scaled(r, r, r), ink(col.mul(lv * gain)))
+        }
+    }
+    look(0.03 * light, 1.0)
+}
+
+/// a1s3: riding behind the Candle, low over the frozen city, the black sun overhead.
+priv fn cold_ship_th(t: f32) -> f32 { PI * 0.5 - 0.10 + 0.0052 * t }
+
+priv fn cold_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let p = ring_on_edge()
+    // The ship pulls slowly ahead, so she shrinks into the city.
+    let e = span(0.0, c.len, t)
+    let th = cold_ship_th(t) - 0.035 - 0.05 * e
+    let eye = p.point(bloodshot.opera_kit.ring_city_point(th, -0.75 + 0.3 * e, 0.62 + 0.1 * e))
+    let up = p.vector(v(-std.f32.cos(th), 0.0, -std.f32.sin(th)))
+    let fwd = p.vector(v(-std.f32.sin(th), 0.0, std.f32.cos(th)))
+    let tilt = 1.04
+    cam(eye, eye.add(fwd.mul(10.0 * std.f32.cos(tilt))).add(up.mul(10.0 * std.f32.sin(tilt))).add(v(0.0, 0.0, 1.2)), 0.0105)
+}
+
+/// a1s3 · one warm light crossing a frozen city under a black sun.
+pub fn cold_ring(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, cold_cam(c, c.t), cold_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_VOID, 2.2, 1.0), Budget { bounces: 2u32, exposure: 2.2 }))
+    let p = ring_on_edge()
+    let o = v(0.0, 0.0, 0.0)
+    // The covered star: a black disc with a thread of dull red around it.
+    bloodshot.opera_kit.draw_dark_petals(mut s, c.t, k.dark, bloodshot.opera_kit.DarkPetals {
+        center: o, radius: LINDEN_STAR_R * 1.3, axis: v(0.22, 0.85, 0.48).unit(), close: 1.0, bars: 0.0, ember: 0.07, tiles: 260u32, gloss: 0.0
+    })
+    red_thread(k, mut s, o, LINDEN_STAR_R * 1.3, cold_cam(c, c.t).eye, 2.2)
+    bloodshot.opera_kit.draw_ring_city(mut s, c.t, k.ring, bloodshot.opera_kit.RingCityParams {
+        place: p, spin: k.ring.downtown - PI * 0.5, frozen: 1.0
+        key: v(160.0, 22.0, 8.0), fill: v(1.7, 2.1, 3.0), fill_dir: v(0.55, -0.7, 0.45), key_radius: LINDEN_STAR_R
+    })
+    // The Candle: small, low, her lamp ahead of her and the searchlight sliding over the towers.
+    let th = cold_ship_th(c.t)
+    let sway = 0.35 * std.f32.sin(c.t * 0.21)
+    let at = p.point(bloodshot.opera_kit.ring_city_point(th, -0.4 + 0.12 * std.f32.sin(c.t * 0.13), 0.95))
+    let toward = p.point(bloodshot.opera_kit.ring_city_point(th + 0.05, -0.4 + sway, 0.70))
+    let up = p.vector(v(-std.f32.cos(th), 0.0, -std.f32.sin(th)))
+    bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams {
+        place: nose_to(at, toward, up, 0.03), halo: if c.volumes(false) { 1.0 } else { 0.0 }, search: 300.0, engine: 0.35
+    })
+    look(0.02, 1.0)
+}
+
+// ── a1s4 · Asha, the fleet and the Spike ─────────────────────────────────────
+
+priv const A14_STAR: bloodshot.V3 = bloodshot.V3 { x: -0.25, y: 0.12, z: 0.96 }
+priv const A14_BRIDGE: bloodshot.V3 = bloodshot.V3 { x: 4.0, y: 20.0, z: -215.0 }
+priv const A14_BRIDGE_K: f32 = 0.04
+priv const A14_SPIKE: bloodshot.V3 = bloodshot.V3 { x: 34.0, y: 14.0, z: 110.0 }
+priv const A14_SPIKE_K: f32 = 1.6
+
+priv fn a14_bridge_place() -> bloodshot.Transform3D {
+    // The window wall (local -Z) faces world +Z, toward the fleet.
+    bloodshot.Transform3D { x: v(-A14_BRIDGE_K, 0.0, 0.0), y: v(0.0, A14_BRIDGE_K, 0.0), z: v(0.0, 0.0, -A14_BRIDGE_K), origin: A14_BRIDGE }
+}
+
+priv fn a14_spike_place() -> bloodshot.Transform3D { bow_to(A14_SPIKE, A14_STAR, v(0.0, 1.0, 0.0), A14_SPIKE_K) }
+
+/// When the camera leaves through the glass, when it comes to rest on the Spike, and the cut to Oru's window.
+priv fn a14_out(c: Ctx) -> f32 { c.line(4, c.len * 0.5) + 3.0 }
+priv fn a14_rest(c: Ctx) -> f32 { c.line_end(5, c.len * 0.8) - 1.0 }
+priv fn a14_cut(c: Ctx) -> f32 { c.line(7, c.len * 0.88) - 0.9 }
+
+priv fn a14_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let room = a14_bridge_place()
+    let out = a14_out(c)
+    // Inside: a slow push past the two figures to the glass.
+    let u_in = settle(span(0.0, out, t)) * 0.999 + 0.001 * span(0.0, out, t)
+    let e_in = vmix(v(2.2, 2.45, 5.3), v(0.0, 2.5, -6.2), u_in)
+    let eye_in = room.point(e_in)
+    let tgt_in = v(10.0, 2.0, 150.0)
+    // Outside: over the ranks and on to the Spike.
+    let sp = a14_spike_place()
+    // Off her quarter, so the whole needle runs away from us to its tip and the star beyond it.
+    let eye_out = sp.point(v(5.6, 2.3, -5.5))
+    let tgt_out = sp.point(v(-0.6, 0.2, 24.0))
+    let e = glide(span(out, a14_rest(c), t))
+    let drift = 0.006 * std.num.max<f32>(0.0, t - a14_rest(c))
+    let arc = v(0.0, 10.0 * std.f32.sin(PI * e) - 6.0 * std.f32.sin(PI * e) * e, 0.0)
+    let eye = vmix(eye_in, eye_out.add(sp.vector(v(-drift, 0.3 * drift, 0.5 * drift))), e).add(arc)
+    let tgt = vmix(tgt_in, tgt_out, glide(span(0.25, 1.0, e)))
+    cam(eye, tgt, mixf(0.022, 0.027, e))
+}
+
+priv fn a14_window_cam(t: f32, len: f32) -> bloodshot.Camera3D {
+    let p = station_place(v(0.0, 0.0, 0.0), 1.0).point(bloodshot.opera_kit.ring_station_window())
+    let u = settle(span(0.0, len, t))
+    cam(p.add(v(0.30 - 0.14 * u, 0.12, 3.0 - 1.2 * u)), p.add(v(0.02, 0.03, 0.0)), 0.050)
+}
+
+/// a1s4 · the needle, and the star it will be pointed at.
+pub fn asha_fleet(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let cut = a14_cut(c)
+    if c.t >= cut {
+        // Oru's window on the ring station: one stooped silhouette.
+        let st = c.t - cut
+        c.expose_shot(mut s, a14_window_cam(st, c.len - cut), a14_window_cam(st + c.shutter_s, c.len - cut), st, c.trace(k.sky(SKY_EMBER, 1.4, 0.8), Budget { bounces: 3u32 }))
+        let l = v(-0.55, 0.45, 0.70).unit()
+        bloodshot.opera_kit.draw_planet(mut s, c.t, k.asha, bloodshot.opera_kit.PlanetParams {
+            place: bloodshot.Transform3D.at(v(-17.0, -9.0, -34.0)), spin: 2.0, sun_dir: l, sun: ASHA_BLUE, air: if c.volumes(true) { 1.0 } else { 0.0 }
+        })
+        bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), v(0.80, -0.50, -0.33), v(2.0, 2.3, 3.0), 400.0)
+        bloodshot.opera_kit.draw_ring_station(mut s, c.t, k.station, bloodshot.opera_kit.RingStationParams { place: station_place(v(0.0, 0.0, 0.0), 1.0) })
+        return look(0.0, 1.0)
+    }
+    let lens = a14_cam(c, c.t)
+    c.expose(mut s, lens, a14_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_EMBER, 1.3, 0.9), Budget { bounces: 3u32 }))
+    asha_star(k, mut s, c.t, A14_STAR, 5.6, 0.0, false)
+    // The world, low and to the right, its night side toward us; the station beside it.
+    bloodshot.opera_kit.draw_planet(mut s, c.t, k.asha, bloodshot.opera_kit.PlanetParams {
+        place: bloodshot.Transform3D.at(v(330.0, -210.0, 520.0)).scaled(24.0, 24.0, 24.0), spin: 0.9 + 0.002 * c.t, cloud_spin: 0.001 * c.t
+        sun_dir: A14_STAR, air: if c.volumes(true) { 1.0 } else { 0.0 }
+    })
+    bloodshot.opera_kit.draw_ring_station(mut s, c.t, k.station, bloodshot.opera_kit.RingStationParams {
+        place: bloodshot.Transform3D.at(v(120.0, -30.0, 290.0)).rotated_about(v(1.0, 0.0, 0.3), 1.05).scaled(3.0, 3.0, 3.0), spin: 0.02 * c.t, figure: false
+    })
+    // The Concord fleet in ranks, every hull catching the light.
+    let ranks = bloodshot.opera_kit.Fleet { has_flagship: false, ..k.concord }
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, ranks, bloodshot.opera_kit.FleetParams {
+        seed: 3u64, count: if c.tier >= 3u32 { 200u32 } else { 300u32 }, eye: lens.eye, near: 90.0, jitter: 0.06, cols: 12u32, rows: 3u32
+        spacing: v(13.0, 8.0, 19.0), place: bloodshot.Transform3D.at(v(0.0, -4.0, 20.0))
+    })
+    bloodshot.opera_kit.draw_spike(mut s, c.t, k.spike, bloodshot.opera_kit.SpikeParams { place: a14_spike_place() })
+    // A cool kicker from behind the camera so the dark needle keeps its edges against the glare.
+    bloodshot.opera_kit.wl_far_light(mut s, k.card, A14_SPIKE, v(-0.75, -0.45, 0.5), v(2.6, 2.9, 3.8), 400.0)
+    // The bridge of Verdict: one tall and still, one stooped over a cane.
+    if c.t < a14_out(c) + 3.0 {
+        bloodshot.opera_kit.draw_bridge(mut s, c.t, k.rooms, bloodshot.opera_kit.BridgeParams { place: a14_bridge_place(), dress: 0u32, figures: [
+            bloodshot.opera_kit.Figure { x: -1.3, z: -3.3, pose: 0u32 }, bloodshot.opera_kit.Figure { x: 1.2, z: -3.0, pose: 1u32, turn: 0.25 }
+            bloodshot.opera_kit.Figure {}, bloodshot.opera_kit.Figure {}
+        ] })
+    }
+    look(0.0015, 1.0)
+}
+
+// ── a1s5 · the line ──────────────────────────────────────────────────────────
+
+priv const LINE_SHIP: bloodshot.V3 = bloodshot.V3 { x: 62.0, y: 9.0, z: 7.0 }
+
+priv fn line_jump_at(c: Ctx) -> f32 { c.line_end(5, c.len - 2.0) - 1.3 }
+
+priv fn line_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    // Rise from beside the ship until the stars are a map, then a slow drift.
+    let e = glide(span(1.0, c.len * 0.62, t))
+    let drift = 0.25 * t
+    let eye = vmix(v(44.0, 10.5, 19.0), v(-10.0 - drift, 215.0, 215.0), e)
+    let tgt = vmix(v(100.0, 6.0, -2.0), v(-28.0, 0.0, -6.0), glide(span(0.0, 0.7, e)))
+    cam(eye, tgt, mixf(0.026, 0.030, e))
+}
+
+/// a1s5 · the line, and a small ship going the wrong way along it.
+pub fn the_line(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = line_cam(c, c.t)
+    c.expose(mut s, lens, line_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_VOID, 0.6, 0.55), Budget { bounces: 2u32 }))
+    let rise = glide(span(1.0, c.len * 0.62, c.t))
+    // The plane of the galaxy, as a map. It comes up once the camera is high over it and has nearly
+    // finished turning: from beside the ship its stars are discs sweeping across the frame (measured:
+    // 4 flashes a second in the top left, and a small-patch warning).
+    let map = ramp(0.35, 0.75, rise)
+    if map > 0.003 {
+        s.instance(k.zoom.plane_warm, bloodshot.Transform3D.at(v(0.0, -6.0, 0.0)), ink(v(1.0, 0.86, 0.70).mul(1.5 * map)))
+        s.instance(k.zoom.plane_cool, bloodshot.Transform3D.at(v(0.0, -6.0, 0.0)), ink(v(0.74, 0.84, 1.0).mul(1.5 * map)))
+    }
+    // The thread: bright from the first dark star to Asha, fading the other way into empty dark.
+    let red = v(2.4, 0.16, 0.05)
+    let lit = 0.25 + 0.75 * rise
+    let seg: [f32; 4] = [-520.0, -300.0, -110.0, 150.0]
+    let glow_of: [f32; 3] = [0.10, 0.35, 1.0]
+    for i in 0u64..3u64 {
+        let w = 0.30 + 0.5 * rise
+        s.instance(k.zoom.tube, bloodshot.Transform3D { x: v(0.0, w, 0.0), y: v(0.0, 0.0, w), z: v(seg[i + 1u64] - seg[i], 0.0, 0.0), origin: v(seg[i], 0.0, 0.0) }, ink(red.mul(lit * glow_of[i])))
+    }
+    // Four dark stars, like black beads; and Asha, bright, at the end.
+    let beads: [f32; 4] = [-84.0, -36.0, 12.0, 60.0]
+    for i in 0u64..4u64 {
+        let at = v(beads[i], 0.0, 0.0)
+        let r = 3.0 + 4.5 * rise
+        s.instance(k.ball, bloodshot.Transform3D.at(at).scaled(r, r, r), bloodshot.Material3D { albedo: v(0.004, 0.004, 0.004), roughness: 1.0 })
+        red_thread(k, mut s, at, r, lens.eye, 0.55)
+    }
+    let ar = 2.2 + 2.4 * rise
+    s.instance(k.ball, bloodshot.Transform3D.at(v(150.0, 0.0, 0.0)).scaled(ar, ar, ar), ink(v(7.0, 8.2, 11.0)))
+    // The Candle turns her nose away from Asha, and jumps.
+    let turn = glide(span(c.line(3, c.len * 0.5), c.line(5, c.len * 0.8), c.t))
+    let a = PI * turn
+    let dir = v(std.f32.cos(a), 0.05 * std.f32.sin(a), -0.55 * std.f32.sin(a)).unit()
+    let roll = v(0.0, 1.0, 0.0).add(v(0.0, 0.0, 0.35 * std.f32.sin(a)))
+    let ship_k: f32 = 0.42
+    let place = nose_to(LINE_SHIP, LINE_SHIP.add(dir), roll, ship_k)
+    let ph = (c.t - line_jump_at(c)) / 2.7
+    bloodshot.opera_kit.wl_far_light(mut s, k.card, LINE_SHIP, v(-0.5, -0.6, -0.6), v(2.6, 2.7, 3.0), 400.0)
+    if bloodshot.opera_kit.jump_ship_visible(ph, false) {
+        bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams {
+            place, engine: 0.5 + 0.5 * turn, halo: if c.volumes(false) { 0.7 } else { 0.0 }, beacon_radius: drawable(0.9 * rise)
+        })
+    }
+    if ph > 0.0 {
+        bloodshot.opera_kit.draw_jump(mut s, c.t, k.jump, bloodshot.opera_kit.JumpParams {
+            place: nose_to(LINE_SHIP, LINE_SHIP.add(dir), roll, 1.0), phase: ph, length: 230.0, radius: 1.5, halo: c.volumes(false)
+        })
+    }
+    look(0.015, 1.0)
+}

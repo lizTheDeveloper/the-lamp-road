@@ -1,0 +1,205 @@
+/// Scene dispatch. The film is a list of timed scenes; each frame, the one scene on screen builds
+/// its Scene3D for its own local time, and `Ctx.expose` folds in the transition fade.
+///
+/// The scene interface (what the visual kit implements, one function per scene kind):
+///
+///     pub fn linden(k: Kit, c: bloodshot.opera.Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+///         c.expose(mut s, camera(c.t), camera(c.t + c.shutter_s), bloodshot.Trace3D { spp: 4u32, bounces: 2u32, .. })
+///         s.instance(k.ring, xf, material)        // meshes were baked once into Geometry3D
+///         s.directional(k.card, toward, 0.5, sun)  // lights
+///         bloodshot.gpu.CinemaGrade { bloom_intensity: 0.2, .. }
+///     }
+///
+/// Rules: pure in `c` (no state between frames); `c.t` is seconds since the scene started, `c.len`
+/// its length, `c.u` = `t / len`; call `c.expose` exactly once, first; animate cameras from `c.t` and
+/// pass the pose at `c.t + c.shutter_s` as the closing camera so motion blurs in the path tracer.
+namespace bloodshot.opera
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+/// Seconds a dip through black takes on each side of a scene join.
+priv const DIP_S: f32 = 0.7
+
+/// What a scene is told about the frame it draws.
+@derive(Copy)
+pub struct Ctx {
+    /// Seconds since this scene started, and the scene's whole length.
+    pub t: f32
+    pub len: f32
+    /// `t / len`, 0..1.
+    pub u: f32
+    /// Seconds since the film started.
+    pub film_t: f32
+    /// Shutter open time; the closing camera is the pose at `t + shutter_s`.
+    pub shutter_s: f32
+    /// Transition gain 0..1: 0 is black. `expose` multiplies the plate exposure by it.
+    pub fade: f32
+    /// Stable per-scene seed (hash of the scene id).
+    pub seed: u64
+    /// Canvas width over height.
+    pub aspect: f32
+    /// Quality level from the render height: 0 is the full picture (900 px and taller), 1 is
+    /// 700 px and taller, 2 is 520 px and taller, 3 is below that (volumes off, simpler sets).
+    pub tier: u32 = 0u32
+    /// Absolute film frame, the clock temporal accumulation runs on.
+    pub frame: u64 = 0u64
+    /// Most earlier exposures temporal accumulation may use; 0 turns it off.
+    pub history: u32 = 0u32
+    /// Output frames per second.
+    pub fps: f32 = 60.0
+    /// When this scene's spoken lines start and end, in scene seconds.
+    pub cue: Cues = Cues {}
+}
+
+/// Speech line times of one scene, in seconds since the scene started. `at[i]` is when line `i`
+/// (0-based, in script order) starts and `end[i]` when it ends; `n` lines are filled.
+@derive(Copy)
+pub struct Cues {
+    pub at: [f32; 24] = [0.0; 24]
+    pub end: [f32; 24] = [0.0; 24]
+    pub n: u32 = 0u32
+}
+
+/// The line times of scene `i` of `tl`.
+pub fn Cues.of(tl: Timeline, i: u64) -> Cues {
+    let sc = tl.scenes[i]
+    let q = Cues {}
+    for li in sc.line_first..sc.line_end {
+        let k = li - sc.line_first
+        if k >= 24 { break }
+        q.at[k] = (tl.lines[li].start_s - sc.start_s).to_f32()
+        q.end[k] = (tl.lines[li].end_s() - sc.start_s).to_f32()
+        q.n = (k + 1).to_u32()
+    }
+    q
+}
+
+/// Scene time at which line `i` starts; `otherwise` when the scene has no such line.
+pub fn Ctx.line(c: Ctx, i: u64, otherwise: f32) -> f32 { if i < c.cue.n.to_u64() { c.cue.at[i] } else { otherwise } }
+/// Scene time at which line `i` ends; `otherwise` when the scene has no such line.
+pub fn Ctx.line_end(c: Ctx, i: u64, otherwise: f32) -> f32 { if i < c.cue.n.to_u64() { c.cue.end[i] } else { otherwise } }
+
+/// Starts the scene's exposure. Call once, before any instance or light.
+pub fn Ctx.expose(c: Ctx, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D, move q: bloodshot.Trace3D) {
+    c.expose_shot(mut s, open, close, c.t, move q)
+}
+
+/// `expose` for a scene with cuts inside it: `shot_t` is seconds since the shot on screen began,
+/// so temporal accumulation never reaches back across the cut.
+pub fn Ctx.expose_shot(c: Ctx, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D, shot_t: f32, move q: bloodshot.Trace3D) {
+    let age = std.num.max<f32>(0.0, shot_t * c.fps).to_u64().to_u32()
+    let history = std.num.min<u32>(c.history, age)
+    let temporal: Option<bloodshot.Temporal3D> = if c.history > 0u32 { .Some(bloodshot.Temporal3D { frame: c.frame, history, spatial_passes: 2u32 }) } else { .None }
+    s.begin_shutter(open, close, bloodshot.Trace3D { exposure: q.exposure * c.fade * c.fade, temporal, ..q })
+}
+
+/// Transition gain for scene `i` at local time `t`: joins dip through black unless the incoming
+/// scene asked for a hard cut; the film itself fades up from and down to black.
+pub fn fade_at(tl: Timeline, i: u64, t: f32) -> f32 {
+    let sc = tl.scenes[i]
+    let len = sc.len_s.to_f32()
+    let fin: f32 = if i == 0 { ui.clamp01(t / 2.0) } else if sc.cut_in { 1.0 } else { ui.clamp01(t / DIP_S) }
+    let last = i + 1 == tl.scenes.len()
+    let fout: f32 = if last { ui.clamp01((len - t) / 2.5) } else if tl.scenes[i + 1].cut_in { 1.0 } else { ui.clamp01((len - t) / DIP_S) }
+    let a = fin * fin * (3.0 - 2.0 * fin)
+    let b = fout * fout * (3.0 - 2.0 * fout)
+    a * b
+}
+
+// ── Placeholder scenes (until the visual kit lands) ──────────────────────────
+
+/// Meshes the placeholder scenes share, baked once.
+@derive(Copy)
+pub struct Props {
+    pub stars: bloodshot.MeshId
+    pub globe: bloodshot.MeshId
+    pub hull: bloodshot.MeshId
+    pub lamp: bloodshot.MeshId
+    pub card: bloodshot.MeshId
+}
+
+priv fn rnd(seed: u64, i: u64) -> f32 {
+    let z0 = (seed ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15u64)).wrapping_add(0x9E37_79B9_7F4A_7C15u64)
+    let z1 = (z0 ^ (z0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9u64)
+    let z2 = (z1 ^ (z1 >> 27)).wrapping_mul(0x94D0_49BB_1331_11EBu64)
+    ((z2 ^ (z2 >> 31)) >> 40).to_f32() / 16777216.0
+}
+
+pub fn Props.bake(mut g: bloodshot.Geometry3D) -> Props {
+    let stars = bloodshot.Mesh3D {}
+    let grain = bloodshot.Mesh3D.icosphere(1.0, 0u32)
+    for i in 0u64..1400u64 {
+        let z = rnd(11u64, i * 3u64) * 2.0 - 1.0
+        let a = rnd(11u64, i * 3u64 + 1u64) * 6.2831853
+        let r = std.f32.sqrt(std.num.max<f32>(0.0, 1.0 - z * z))
+        let size = 0.35 + 1.5 * rnd(11u64, i * 3u64 + 2u64) * rnd(13u64, i)
+        stars.push_mesh(grain, bloodshot.Transform3D.at(v(r * std.f32.cos(a) * 600.0, z * 600.0, r * std.f32.sin(a) * 600.0)).scaled(size, size, size))
+    }
+    Props {
+        stars: g.add(stars)
+        globe: g.add(bloodshot.Mesh3D.icosphere(1.0, 4u32))
+        hull: g.add(bloodshot.Mesh3D.cylinder(0.5, 1.0, 24u64, true))
+        lamp: g.add(bloodshot.Mesh3D.icosphere(1.0, 2u32))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+}
+
+priv fn orbit_cam(c: Ctx, t: f32, radius: f32, lift: f32, speed: f32) -> bloodshot.Camera3D {
+    let a = (c.seed % 628u64).to_f32() * 0.01 + t * speed
+    let eye = v(std.f32.sin(a) * radius, lift, std.f32.cos(a) * radius)
+    bloodshot.Camera3D.photograph(eye, v(0.0, 0.0, 0.0), radius, 0.024, 0.032, 16.0)
+}
+
+priv fn starfield(p: Props, mut s: bloodshot.Scene3D, gain: f32) {
+    s.instance(p.stars, bloodshot.Transform3D.at(v(0.0, 0.0, 0.0)), bloodshot.Material3D {
+        albedo: v(0.0, 0.0, 0.0), roughness: 1.0, emission: v(1.0, 0.94, 0.86).mul(gain)
+    })
+}
+
+priv fn quality() -> bloodshot.Trace3D {
+    bloodshot.Trace3D {
+        spp: 4u32, bounces: 2u32, sample_key: .Some(4242u64), denoise_passes: 2u32
+        coverage_filter: 0.6, firefly_limit: 4.0, environment: v(0.0, 0.0, 0.0), exposure: 1.0
+    }
+}
+
+priv fn grade() -> bloodshot.gpu.CinemaGrade {
+    bloodshot.gpu.CinemaGrade { log_contrast: 1.05, bloom_threshold: 1.0, bloom_intensity: 0.14, bloom_radius_px: 20.0, vignette: 0.3 }
+}
+
+/// Stars alone, drifting: the ground for the title card and the credits.
+priv fn card_scene(p: Props, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, orbit_cam(c, c.t, 20.0, 2.0, 0.006), orbit_cam(c, c.t + c.shutter_s, 20.0, 2.0, 0.006), quality())
+    starfield(p, mut s, 2.2)
+    grade()
+}
+
+/// A lit world, a small ship with one warm lamp, and a slow orbit; tinted and paced by the scene seed.
+priv fn placeholder_scene(p: Props, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let hue = rnd(c.seed, 1u64)
+    let speed = 0.03 + 0.03 * rnd(c.seed, 2u64)
+    let radius = 15.0 - 3.0 * c.u
+    c.expose(mut s, orbit_cam(c, c.t, radius, 2.5, speed), orbit_cam(c, c.t + c.shutter_s, radius, 2.5, speed), quality())
+    starfield(p, mut s, 2.0)
+    s.directional(p.card, v(-0.6, -0.35, -0.7), 0.5, v(1.0, 0.92, 0.8).mul(3.2))
+    s.instance(p.globe, bloodshot.Transform3D.at(v(0.0, 0.0, 0.0)).scaled(4.0, 4.0, 4.0), bloodshot.Material3D {
+        albedo: v(0.16 + 0.3 * hue, 0.24, 0.42 - 0.25 * hue), roughness: 0.75
+    })
+    let a = c.t * 0.11 + 1.0
+    let ship = v(std.f32.sin(a) * 6.5, 0.9 + 0.3 * std.f32.sin(c.t * 0.3), std.f32.cos(a) * 6.5)
+    s.instance(p.hull, bloodshot.Transform3D.at(ship).scaled(0.28, 0.9, 0.28), bloodshot.Material3D {
+        albedo: v(0.55, 0.56, 0.6), roughness: 0.35, metallic: 1.0
+    })
+    s.instance(p.lamp, bloodshot.Transform3D.at(ship.add(v(0.0, 0.55, 0.0))).scaled(0.09, 0.09, 0.09), bloodshot.Material3D {
+        albedo: v(0.0, 0.0, 0.0), emission: v(1.0, 0.62, 0.25).mul(26.0)
+    })
+    grade()
+}
+
+/// Builds the frame for a scene of `kind`. Unknown kinds draw the placeholder, so the film always
+/// runs end to end; a kit scene replaces the placeholder by adding its arm here.
+pub fn draw_kind(p: Props, k: Kit, kind: str, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    if kind == "title" || kind == "credits" { return card_scene(p, c, mut s) }
+    if draw_scene(k, kind, c, mut s) is .Some(look) { return look }
+    placeholder_scene(p, c, mut s)
+}

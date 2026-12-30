@@ -1,0 +1,509 @@
+/// Speech synthesizer text front end (`SpeechSynth`): splits text into words, numbers, clause
+/// breaks and inline `{ARPAbet}` pronunciations, and turns each word into stressed phones through
+/// the exception lexicon, suffix stripping onto lexicon stems, or the letter-to-sound rules with a
+/// stress heuristic. `[bracketed]` stage directions are skipped.
+namespace bloodshot
+
+/// The reusable synthesizer: phone table, lexicon, function-word list and letter-to-sound rules.
+pub struct SpeechSynth {
+    priv table: Vec<Phone>
+    priv lex: Map<str, str>
+    priv func: Set<str>
+    priv rules: Vec<LtsRule>
+    priv first: Vec<u64>
+}
+
+pub fn SpeechSynth.new() -> SpeechSynth {
+    let first: Vec<u64> = Vec.with_capacity(27)
+    let rules = lts_rules(mut first)
+    let lex: Map<str, str> = Map.new()
+    let func: Set<str> = Set.new()
+    speech_lexicon(mut lex, mut func)
+    SpeechSynth { table: phone_table(), lex, func, rules, first }
+}
+
+/// Adds or replaces a lexicon entry: `word` in any case, `phones` in ARPAbet with stress digits
+/// (`"K AA1 L ER0"`).
+pub fn SpeechSynth.insert_word(mut s: SpeechSynth, word: str, phones: str) {
+    s.lex.insert(std.text.ascii_lower_str(word), phones.clone())
+}
+
+/// Whether `word` is pronounced from the lexicon (directly or through a suffix on a lexicon stem)
+/// rather than by letter-to-sound rules.
+pub fn SpeechSynth.knows(s: SpeechSynth, word: str) -> bool {
+    let w = std.text.ascii_lower_str(word)
+    s.lexical(w) is .Some(_)
+}
+
+/// The phones `word` will be spoken with (`"K AE1 P T AX N"`).
+pub fn SpeechSynth.pronounce(s: SpeechSynth, word: str) -> str {
+    let w = std.text.ascii_lower_str(word)
+    s.word_phones(w, false)
+}
+
+priv fn text_ends(w: [u8], suffix: [u8]) -> bool {
+    let n = w.len()
+    let m = suffix.len()
+    if m > n { return false }
+    for k in 0..m {
+        if w[n - m + k] != suffix[k] { return false }
+    }
+    true
+}
+
+priv fn text_str(b: [u8]) -> str {
+    std.text.from_utf8_lossy(b)
+}
+
+/// Last phone symbol of a phone string, without its stress digit.
+priv fn phones_last(ph: str) -> str {
+    let d: [u8] = ph
+    let n = d.len()
+    let e = n
+    while e > 0 && (d[e - 1] == ' ' || d[e - 1] == ':' || (d[e - 1] >= '0' && d[e - 1] <= '9')) { e -= 1 }
+    let b = e
+    while b > 0 && d[b - 1] != ' ' { b -= 1 }
+    text_str(d[b..e])
+}
+
+priv fn suffix_s(stem: str) -> str {
+    let l = phones_last(stem)
+    if l == "S" || l == "Z" || l == "SH" || l == "ZH" || l == "CH" || l == "JH" { return " IH0 Z" }
+    if l == "P" || l == "T" || l == "K" || l == "F" || l == "TH" { return " S" }
+    " Z"
+}
+
+priv fn suffix_ed(stem: str) -> str {
+    let l = phones_last(stem)
+    if l == "T" || l == "D" { return " IH0 D" }
+    if l == "P" || l == "K" || l == "F" || l == "TH" || l == "S" || l == "SH" || l == "CH" { return " T" }
+    " D"
+}
+
+priv fn SpeechSynth.stem(s: SpeechSynth, w: [u8], cut: u64, add: str) -> Option<str> {
+    if w.len() < cut + 2 { return .None }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(w[0..(w.len() - cut)])
+    b.push_str(add)
+    let key = b.to_str() ?? ""
+    s.lex.lookup(key)
+}
+
+/// Tries `w` minus `cut` letters as a stem: as is, with a final `e` restored, or with a doubled
+/// final consonant undone.
+priv fn SpeechSynth.stem_any(s: SpeechSynth, w: [u8], cut: u64) -> Option<str> {
+    if s.stem(w, cut, "") is .Some(p) { return .Some(p) }
+    if s.stem(w, cut, "e") is .Some(p) { return .Some(p) }
+    let n = w.len()
+    if n >= cut + 3 && w[n - cut - 1] == w[n - cut - 2] {
+        if s.stem(w, cut + 1, "") is .Some(p) { return .Some(p) }
+    }
+    .None
+}
+
+priv fn phones_join(a: str, b: str) -> str {
+    let out = a.clone()
+    out.push(b)
+    out
+}
+
+/// Lexicon pronunciation of a lower-case word, directly or by suffix on a lexicon stem.
+priv fn SpeechSynth.lexical(s: SpeechSynth, word: str) -> Option<str> {
+    if s.lex.lookup(word) is .Some(p) { return .Some(p) }
+    let w: [u8] = word
+    let n = w.len()
+    if n < 3 { return .None }
+    if text_ends(w, "'s") {
+        if s.lexical(text_str(w[0..(n - 2)])) is .Some(p) { return .Some(phones_join(p, suffix_s(p))) }
+        return .None
+    }
+    if text_ends(w, "s'") {
+        return s.lexical(text_str(w[0..(n - 1)]))
+    }
+    if text_ends(w, "'ll") {
+        if s.lexical(text_str(w[0..(n - 3)])) is .Some(p) { return .Some(phones_join(p, " AX L")) }
+        return .None
+    }
+    if text_ends(w, "'d") {
+        if s.lexical(text_str(w[0..(n - 2)])) is .Some(p) { return .Some(phones_join(p, " D")) }
+        return .None
+    }
+    if text_ends(w, "'ve") {
+        if s.lexical(text_str(w[0..(n - 3)])) is .Some(p) { return .Some(phones_join(p, " V")) }
+        return .None
+    }
+    if text_ends(w, "'re") {
+        if s.lexical(text_str(w[0..(n - 3)])) is .Some(p) { return .Some(phones_join(p, " ER0")) }
+        return .None
+    }
+    if text_ends(w, "ies") {
+        if s.stem(w, 3, "y") is .Some(p) { return .Some(phones_join(p, " Z")) }
+    }
+    if text_ends(w, "ied") {
+        if s.stem(w, 3, "y") is .Some(p) { return .Some(phones_join(p, " D")) }
+    }
+    if text_ends(w, "es") {
+        if s.stem(w, 2, "") is .Some(p) { return .Some(phones_join(p, suffix_s(p))) }
+    }
+    if text_ends(w, "s") && !text_ends(w, "ss") {
+        if s.stem(w, 1, "") is .Some(p) { return .Some(phones_join(p, suffix_s(p))) }
+    }
+    if text_ends(w, "ed") {
+        if s.stem_any(w, 2) is .Some(p) { return .Some(phones_join(p, suffix_ed(p))) }
+    }
+    if text_ends(w, "ing") {
+        if s.stem_any(w, 3) is .Some(p) { return .Some(phones_join(p, " IH0 NG")) }
+    }
+    if text_ends(w, "ings") {
+        if s.stem_any(w, 4) is .Some(p) { return .Some(phones_join(p, " IH0 NG Z")) }
+    }
+    if text_ends(w, "ily") {
+        if s.stem(w, 3, "y") is .Some(p) { return .Some(phones_join(p, " L IY0")) }
+    }
+    if text_ends(w, "ly") {
+        if s.stem(w, 2, "") is .Some(p) { return .Some(phones_join(p, " L IY0")) }
+    }
+    if text_ends(w, "er") {
+        if s.stem_any(w, 2) is .Some(p) { return .Some(phones_join(p, " ER0")) }
+    }
+    if text_ends(w, "ers") {
+        if s.stem_any(w, 3) is .Some(p) { return .Some(phones_join(p, " ER0 Z")) }
+    }
+    if text_ends(w, "est") {
+        if s.stem_any(w, 3) is .Some(p) { return .Some(phones_join(p, " AX S T")) }
+    }
+    if text_ends(w, "ness") {
+        if s.stem(w, 4, "") is .Some(p) { return .Some(phones_join(p, " N AX S")) }
+    }
+    if text_ends(w, "less") {
+        if s.stem(w, 4, "") is .Some(p) { return .Some(phones_join(p, " L AX S")) }
+    }
+    if text_ends(w, "ful") {
+        if s.stem(w, 3, "") is .Some(p) { return .Some(phones_join(p, " F AX L")) }
+    }
+    if text_ends(w, "ment") {
+        if s.stem(w, 4, "") is .Some(p) { return .Some(phones_join(p, " M AX N T")) }
+    }
+    .None
+}
+
+priv const LETTER_NAMES: [str; 26] = [
+    "EY1", "B IY1", "S IY1", "D IY1", "IY1", "EH1 F", "JH IY1", "EY1 CH", "AY1", "JH EY1", "K EY1", "EH1 L", "EH1 M",
+    "EH1 N", "OW1", "P IY1", "K Y UW1", "AA1 R", "EH1 S", "T IY1", "Y UW1", "V IY1", "D AH1 B AX L Y UW0", "EH1 K S",
+    "W AY1", "Z IY1",
+]
+
+/// Puts stress digits on rule-made phones: the first full vowel by default, the vowel before
+/// `-tion`/`-sion`/`-ic`/`-ity`-type endings, the second syllable after a few weak prefixes.
+priv fn lts_stress(raw: str, word: [u8]) -> str {
+    let syms = raw.split(" ")
+    let vowels: Vec<u64> = []
+    for i in 0..syms.len() {
+        if phone_parse(syms[i]) is .Some(pp) {
+            if phone_is_vowel(pp.0) { vowels.push(i) }
+        }
+    }
+    let pick: u64 = syms.len()
+    let nv = vowels.len()
+    if nv > 0 {
+        // Candidates are full vowels (not schwa).
+        let back: u64 = 0
+        if text_ends(word, "TION") || text_ends(word, "SION") || text_ends(word, "IC") || text_ends(word, "TIONS") || text_ends(word, "CIAN") {
+            back = 1
+        } else if text_ends(word, "ITY") || text_ends(word, "ICAL") || text_ends(word, "IFY") || text_ends(word, "ICALLY") {
+            back = 2
+        }
+        if back > 0 && nv > back {
+            pick = vowels[nv - back - 1]
+        } else {
+            let from: u64 = 0
+            let weak = word.len() >= 5 && nv == 2 && (word.starts_with("BE") || word.starts_with("DE") || word.starts_with("RE")
+                || word.starts_with("EX") || word.starts_with("UN") || word.starts_with("DIS") || word.starts_with("MIS")
+                || word.starts_with("PRE"))
+            if weak { from = 1 }
+            for k in from..nv {
+                if syms[vowels[k]] != "AX" {
+                    pick = vowels[k]
+                    break
+                }
+            }
+            if pick == syms.len() { pick = vowels[0] }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..syms.len() {
+        if syms[i].len() == 0 { continue }
+        if out.len() > 0 { out.push_byte(' ') }
+        out.push_str(syms[i])
+        if phone_parse(syms[i]) is .Some(pp) {
+            if phone_is_vowel(pp.0) && syms[i] != "AX" { out.push_byte(if i == pick { '1' } else { '0' }) }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Phones for one lower-case word. `caps` says the source spelled it in capitals.
+priv fn SpeechSynth.word_phones(s: SpeechSynth, word: str, caps: bool) -> str {
+    if s.lexical(word) is .Some(p) { return p }
+    let w: [u8] = word
+    let up = std.bytes.Bytes.new()
+    for i in 0..w.len() {
+        let c = w[i]
+        up.push_byte(if c >= 'a' && c <= 'z' { c - 32u8 } else { c })
+    }
+    let letters_only = up.len() <= 3 && caps
+    if letters_only || up.len() == 1 {
+        let out = std.bytes.Bytes.new()
+        for i in 0..up.len() {
+            let c = up.view_of()[i]
+            if c >= 'A' && c <= 'Z' {
+                if out.len() > 0 { out.push_byte(' ') }
+                out.push_str(LETTER_NAMES[(c - 'A').to_u64()])
+            }
+        }
+        return out.to_str() ?? ""
+    }
+    let raw = std.bytes.Bytes.new()
+    lts_apply(s.rules, s.first, up.view_of(), mut raw)
+    lts_stress(raw.to_str() ?? "", up.view_of())
+}
+
+priv const NUM_ONES: [str; 20] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+]
+priv const NUM_TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+priv fn number_below_1000(n: u64, mut out: Vec<str>) {
+    let h = n / 100
+    let r = n % 100
+    if h > 0 {
+        out.push(NUM_ONES[h].clone())
+        out.push("hundred")
+    }
+    if r >= 20 {
+        out.push(NUM_TENS[r / 10].clone())
+        if r % 10 > 0 { out.push(NUM_ONES[r % 10].clone()) }
+    } else if r > 0 || n == 0 {
+        out.push(NUM_ONES[r].clone())
+    }
+}
+
+/// Cardinal words for `n` (`1203` gives `one thousand two hundred three`).
+priv fn number_words(n: u64, mut out: Vec<str>) {
+    if n == 0 {
+        out.push("zero")
+        return
+    }
+    let scales: [u64; 4] = [1_000_000_000_000, 1_000_000_000, 1_000_000, 1_000]
+    let names: [str; 4] = ["trillion", "billion", "million", "thousand"]
+    let rest = n
+    for k in 0..4 {
+        let q = rest / scales[k]
+        if q > 0 && q < 1000 {
+            number_below_1000(q, mut out)
+            out.push(names[k].clone())
+        }
+        rest = rest % scales[k]
+    }
+    if rest > 0 { number_below_1000(rest, mut out) }
+}
+
+priv fn number_ordinal(word: str) -> str {
+    if word == "one" { return "first" }
+    if word == "two" { return "second" }
+    if word == "three" { return "third" }
+    if word == "five" { return "fifth" }
+    if word == "eight" { return "eighth" }
+    if word == "nine" { return "ninth" }
+    if word == "twelve" { return "twelfth" }
+    let w: [u8] = word
+    if text_ends(w, "y") {
+        let out = text_str(w[0..(w.len() - 1)])
+        out.push("ieth")
+        return out
+    }
+    let out = word.clone()
+    out.push("th")
+    out
+}
+
+priv struct TextState {
+    toks: Vec<PhoneTok>
+    word: u32 = 0u32
+    clause_open: bool = true
+    clause_wh: bool = false
+}
+
+priv fn TextState.mark(mut st: TextState, brk: u8) {
+    let n = st.toks.len()
+    if n == 0 { return }
+    if st.toks[n - 1].brk < brk { st.toks[n - 1].brk = brk }
+    st.clause_open = true
+}
+
+priv fn SpeechSynth.emit(s: SpeechSynth, mut st: TextState, mut words: Vec<str>, shown: str, lower: str, phones: str) {
+    let syms = phones.split(" ")
+    let func = s.func.contains(lower)
+    let first = st.toks.len()
+    for i in 0..syms.len() {
+        let d: [u8] = syms[i]
+        let n = d.len()
+        if n == 0 { continue }
+        let long: f32 = 1.0
+        while n > 0 && d[n - 1] == ':' {
+            long = long * 1.7
+            n -= 1
+        }
+        if phone_parse(d[0..n]) is .Some(pp) {
+            let stress = if func && pp.1 == 1u8 { 2u8 } else { pp.1 }
+            st.toks.push(PhoneTok { ph: pp.0, stress, word: st.word, func, long })
+        }
+    }
+    let last = st.toks.len()
+    if last == first { return }
+    st.toks[first].word_start = true
+    st.toks[last - 1].word_end = true
+    st.toks[last - 1].brk = BRK_WORD
+    if st.clause_open {
+        st.clause_wh = lower == "who" || lower == "what" || lower == "where" || lower == "when" || lower == "why"
+            || lower == "how" || lower == "which" || lower == "whose"
+        st.clause_open = false
+    }
+    words.push(shown.clone())
+    st.word += 1u32
+}
+
+priv fn text_is_alpha(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn text_is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// Converts `text` to phones with word, stress and break marks. `words` receives each spoken
+/// word as written, in order.
+pub fn SpeechSynth.phones(s: SpeechSynth, text: str, mut words: Vec<str>) -> Vec<PhoneTok> {
+    let d: [u8] = text
+    let n = d.len()
+    let st = TextState { toks: Vec.with_capacity(n) }
+    let i: u64 = 0
+    while i < n {
+        let c = d[i]
+        if text_is_alpha(c) {
+            // A word: letters with inner apostrophes.
+            let lower = std.bytes.Bytes.new()
+            let start = i
+            let caps = true
+            while i < n {
+                let k = d[i]
+                if text_is_alpha(k) {
+                    if k >= 'a' && k <= 'z' { caps = false }
+                    lower.push_byte(if k >= 'A' && k <= 'Z' { k + 32u8 } else { k })
+                    i += 1
+                } else if k == '\'' && i + 1 < n && text_is_alpha(d[i + 1]) {
+                    lower.push_byte('\'')
+                    i += 1
+                } else if k == 0xE2u8 && i + 3 < n && d[i + 1] == 0x80u8 && d[i + 2] == 0x99u8 && text_is_alpha(d[i + 3]) {
+                    lower.push_byte('\'')
+                    i += 3
+                } else {
+                    break
+                }
+            }
+            let shown = text_str(d[start..i])
+            let low = lower.to_str() ?? ""
+            if i < n && d[i] == '{' {
+                let close = d.find_byte(i, n, '}')
+                let ph = text_str(d[(i + 1)..close])
+                i = if close < n { close + 1 } else { n }
+                s.emit(mut st, mut words, shown, low, ph)
+            } else {
+                let is_caps = caps && low.len() > 1
+                let ph = s.word_phones(low, is_caps)
+                s.emit(mut st, mut words, shown, low, ph)
+            }
+            continue
+        }
+        if text_is_digit(c) {
+            let value: u64 = 0
+            let start = i
+            while i < n && (text_is_digit(d[i]) || (d[i] == ',' && i + 1 < n && text_is_digit(d[i + 1]))) {
+                if d[i] != ',' && value < 100_000_000_000_000 { value = value * 10 + (d[i] - '0').to_u64() }
+                i += 1
+            }
+            let parts: Vec<str> = []
+            number_words(value, mut parts)
+            if i + 1 < n && d[i] == '.' && text_is_digit(d[i + 1]) {
+                parts.push("point")
+                i += 1
+                while i < n && text_is_digit(d[i]) {
+                    parts.push(NUM_ONES[(d[i] - '0').to_u64()].clone())
+                    i += 1
+                }
+            } else if i + 1 < n && text_is_alpha(d[i]) && text_is_alpha(d[i + 1]) && !(i + 2 < n && text_is_alpha(d[i + 2])) {
+                let a = d[i] | 0x20u8
+                let b = d[i + 1] | 0x20u8
+                if (a == 's' && b == 't') || (a == 'n' && b == 'd') || (a == 'r' && b == 'd') || (a == 't' && b == 'h') {
+                    let lastw = parts.pop() ?? "zero"
+                    parts.push(number_ordinal(lastw))
+                    i += 2
+                }
+            }
+            if i < n && d[i] == '%' {
+                parts.push("percent")
+                i += 1
+            }
+            let _ = start
+            for p in parts {
+                let ph = s.word_phones(p, false)
+                s.emit(mut st, mut words, p, p, ph)
+            }
+            continue
+        }
+        if c == '{' {
+            let close = d.find_byte(i, n, '}')
+            let ph = text_str(d[(i + 1)..close])
+            i = if close < n { close + 1 } else { n }
+            s.emit(mut st, mut words, ph, "", ph)
+            continue
+        }
+        if c == '[' {
+            let close = d.find_byte(i, n, ']')
+            i = if close < n { close + 1 } else { n }
+            continue
+        }
+        if c == '.' {
+            if i + 2 < n && d[i + 1] == '.' && d[i + 2] == '.' {
+                st.mark(BRK_ELLIPSIS)
+                i += 3
+            } else {
+                st.mark(BRK_PERIOD)
+                i += 1
+            }
+            continue
+        }
+        if c == ',' || c == '(' || c == ')' { st.mark(BRK_COMMA) }
+        if c == ';' || c == ':' { st.mark(BRK_SEMI) }
+        if c == '!' { st.mark(BRK_EXCLAIM) }
+        if c == '?' {
+            let wh = st.clause_wh
+            st.mark(if wh { BRK_QUESTION_WH } else { BRK_QUESTION })
+        }
+        if c == '-' {
+            let spaced = (i > 0 && d[i - 1] == ' ') || (i + 1 < n && (d[i + 1] == ' ' || d[i + 1] == '-'))
+            if spaced { st.mark(BRK_DASH) }
+        }
+        if c == 0xE2u8 && i + 2 < n && d[i + 1] == 0x80u8 {
+            let k = d[i + 2]
+            if k == 0x93u8 || k == 0x94u8 { st.mark(BRK_DASH) }
+            if k == 0xA6u8 { st.mark(BRK_ELLIPSIS) }
+            i += 3
+            continue
+        }
+        i += 1
+    }
+    let out = st.toks.clone()
+    out
+}

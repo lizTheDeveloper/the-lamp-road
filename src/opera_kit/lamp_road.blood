@@ -1,0 +1,297 @@
+/// Opera kit · the lamp road: up to a thousand ships holding their jump drives open, each a
+/// soft white-gold halo with a small dark hull at its heart, strung along a gently curving
+/// line. Near lamps are drawn in full (hull, drive core, halo volume, a little light on the
+/// hull); the rest are single small balls that thin out with distance so they stay separate
+/// pearls and never fall below a pixel and shimmer (up to about 1,100 instances).
+namespace bloodshot.opera_kit
+
+priv const LAMP_CHUNK: u64 = 8u64
+/// Radius of a lamp's bright core, in road units.
+priv const LAMP_CORE_R: f32 = 0.30
+priv const LAMP_HULLS: u64 = 3u64
+
+/// The shape of a road, fixed at build time.
+@derive(Copy)
+pub struct LampRoadSpec {
+    pub seed: u64 = 1u64
+    /// Number of lamps (rounded up to a multiple of 8, at most 1024).
+    pub count: u32 = 1000u32
+    /// Distance between lamps in road units. A hull is about 1.6 units long.
+    pub spacing: f32 = 14.0
+    /// Sideways drift of the far end as a fraction of the road's length (a quadratic bend).
+    pub bend: f32 = 0.16
+    /// Upward drift of the far end as a fraction of the road's length.
+    pub arch: f32 = 0.10
+    /// Radians the road's heading swings through from first lamp to last (toward +X): with a
+    /// turn, the road is one long arc that sweeps across the sky when seen from near its start,
+    /// and `bend` is not used. 0 keeps the quadratic bend.
+    pub turn: f32 = 1.4
+}
+
+@derive(Copy)
+pub struct LampRoad {
+    priv spec: LampRoadSpec
+    priv count: u64
+    priv hulls: [bloodshot.MeshId; 3]
+    priv ball: bloodshot.MeshId
+    priv box: bloodshot.MeshId
+    priv halo: bloodshot.VolId
+    priv card: bloodshot.MeshId
+}
+
+priv fn lamp_local(spec: LampRoadSpec, count: u64, i: f32) -> bloodshot.V3 {
+    let len = spec.spacing * count.to_f32()
+    let s = i * spec.spacing
+    let u = s / len
+    if spec.turn > 0.01 {
+        let rad = len / spec.turn
+        return v(rad * (1.0 - std.f32.cos(spec.turn * u)), spec.arch * len * u * u, -rad * std.f32.sin(spec.turn * u))
+    }
+    v(spec.bend * len * u * u, spec.arch * len * u * u, -s)
+}
+
+/// Position of lamp `i` (fractional allowed) in road-local space: the road starts at the
+/// origin and runs toward -Z, bending toward +X and +Y.
+pub fn lamp_road_point(r: LampRoad, i: f32) -> bloodshot.V3 { lamp_local(r.spec, r.count, i) }
+
+/// Number of lamps on the road.
+pub fn lamp_road_count(r: LampRoad) -> u64 { r.count }
+
+priv fn lamp_hull(seed: u64, kind: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    if kind == 0u64 {
+        // Wedge warship: nose toward -Z.
+        stellar_taper(mut m, v(0.0, 0.0, -0.9), 0.06, 0.04, v(0.0, 0.0, 0.5), 0.62, 0.20)
+        stellar_box(mut m, v(0.0, 0.0, 0.62), v(0.50, 0.24, 0.24))
+        stellar_box(mut m, v(0.0, 0.17, 0.25), v(0.14, 0.14, 0.30))
+        stellar_box(mut m, v(0.22, 0.0, 0.80), v(0.12, 0.12, 0.16))
+        stellar_box(mut m, v(-0.22, 0.0, 0.80), v(0.12, 0.12, 0.16))
+    } else if kind == 1u64 {
+        // Round hull with radiator sails.
+        stellar_spindle(mut m, [-0.75, -0.55, -0.1, 0.45, 0.75], [0.05, 0.20, 0.27, 0.22, 0.12], 12u64)
+        stellar_box(mut m, v(0.62, 0.0, 0.15), v(0.75, 0.015, 0.50))
+        stellar_box(mut m, v(-0.62, 0.0, 0.15), v(0.75, 0.015, 0.50))
+        stellar_box(mut m, v(0.0, 0.50, 0.25), v(0.015, 0.55, 0.36))
+    } else {
+        // Freighter: spine and cargo blocks.
+        stellar_box(mut m, v(0.0, 0.0, 0.0), v(0.10, 0.10, 1.7))
+        for j in 0u64..5u64 {
+            let z = -0.55 + 0.26 * j.to_f32()
+            let w = 0.30 + 0.12 * rnd(seed, j, 1u64)
+            stellar_box(mut m, v(0.0, 0.0, z), v(w, w * 0.8, 0.20))
+        }
+        stellar_box(mut m, v(0.0, 0.06, -0.80), v(0.22, 0.20, 0.18))
+        stellar_box(mut m, v(0.0, 0.0, 0.84), v(0.34, 0.30, 0.14))
+    }
+    // Deck clutter so the silhouette has teeth, and a drive ring at the stern.
+    for j in 0u64..22u64 {
+        let z = rng(seed + kind, j, 11u64, -0.5, 0.75)
+        let x = rng(seed + kind, j, 12u64, -0.14, 0.14)
+        let up: f32 = if rnd(seed + kind, j, 13u64) < 0.5 { 1.0 } else { -1.0 }
+        stellar_box(mut m, v(x, up * rng(seed + kind, j, 14u64, 0.08, 0.15), z), v(rng(seed + kind, j, 15u64, 0.03, 0.10), 0.05, rng(seed + kind, j, 16u64, 0.04, 0.16)))
+    }
+    stellar_tube(mut m, v(0.0, 0.0, 0.86), v(0.0, 0.0, 0.98), 0.16, 0.20, 16u64)
+    m
+}
+
+/// Bake the road: three small hulls, the lamp ball and the halo volume.
+pub fn build_lamp_road(mut g: bloodshot.Geometry3D, spec: LampRoadSpec) -> LampRoad fails { bloodshot.Error } {
+    let want = std.num.min<u64>(std.num.max<u64>(spec.count.to_u64(), LAMP_CHUNK), 1024u64)
+    let chunks = (want + LAMP_CHUNK - 1u64) / LAMP_CHUNK
+    let count = chunks * LAMP_CHUNK
+    LampRoad {
+        spec, count
+        hulls: [g.add(lamp_hull(spec.seed, 0u64)), g.add(lamp_hull(spec.seed, 1u64)), g.add(lamp_hull(spec.seed, 2u64))]
+        ball: g.add(bloodshot.Mesh3D.icosphere(1.0, 2u32))
+        box: g.add(stellar_volume_box())
+        halo: stellar_halo_volume(mut g, 3.0)?
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+}
+
+/// Per-frame controls for the road.
+pub struct LampRoadParams {
+    /// Where the road's first lamp sits and which way it runs (local -Z); uniform scale allowed.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Camera position: picks which lamps are drawn in full and each strip's size.
+    pub eye: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 10.0 }
+    /// Lamps kindled so far, counted from lamp 0; fractional, so drive it smoothly.
+    pub lit_count: f32 = 1000.0
+    /// How many lamps are part-way through kindling at once (each ramps over this many
+    /// counts of `lit_count`). At one lamp per 0.5 s, 3 gives a 1.5 s ramp.
+    pub kindle_width: f32 = 3.0
+    /// Lamps from `gutter_from` up to `gutter_to` (fractional) have guttered out.
+    pub gutter_from: f32 = 0.0
+    pub gutter_to: f32 = 0.0
+    /// Lamps part-way through guttering at the `gutter_to` edge.
+    pub gutter_width: f32 = 2.0
+    /// One lamp that stays dark whatever `lit_count` says (the gap), until `gap_lit` raises it.
+    pub gap_index: Option<u32> = .None
+    /// Brightness of the gap lamp, 0..1.
+    pub gap_lit: f32 = 0.0
+    /// Hull size of the gap lamp relative to the others (the great warship).
+    pub gap_scale: f32 = 3.0
+    /// Seen from far off the gap is drawn wider so it still shows: at most this many lamps
+    /// either side. 0 keeps it exactly `gap_scale` wide (for a shot that travels the road).
+    pub gap_spread: f32 = 36.0
+    /// Overall lamp radiance; 1 = the white-gold default.
+    pub brightness: f32 = 1.0
+    /// Lamp colour.
+    pub color: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.74, z: 0.42 }
+    /// How many of the nearest lit lamps get a soft halo volume as well as bloom (0..8).
+    /// Halos are smooth but costly when large on screen; far lamps never need them.
+    pub halo_count: u32 = 3u32
+    /// Lamps nearer than this (road units) get a hull and a drive core of their own.
+    pub near_range: f32 = 150.0
+    /// Vertical field of view of the shot in degrees and its height in pixels: together they
+    /// set the smallest lamp that still covers a pixel.
+    pub fov_y_deg: f32 = 40.0
+    pub pixels_y: f32 = 1080.0
+}
+
+/// Angle of one pixel of a 540-line picture: pearls are sized in these, so the road looks the
+/// same at any resolution and never drops under a pixel.
+priv fn lamp_px(o: LampRoadParams) -> f32 {
+    2.0 * std.f32.tan(o.fov_y_deg * PI / 360.0) / std.num.max<f32>(std.num.min<f32>(o.pixels_y, 540.0), 1.0)
+}
+
+/// Screen distance, in those pixels, between lamp `i` and the next.
+priv fn lamp_gap_px(r: LampRoad, o: LampRoadParams, i: f32) -> f32 {
+    let a = o.place.point(lamp_local(r.spec, r.count, i)).sub(o.eye)
+    let b = o.place.point(lamp_local(r.spec, r.count, i + 1.0)).sub(o.eye)
+    b.unit().sub(a.unit()).length() / lamp_px(o)
+}
+
+/// Which lamps the gap darkens: `gap_scale` lamps' worth, and never less than a span wide
+/// enough to see from where the camera is. 1 inside the gap, easing to 0 at its ends.
+priv fn lamp_gap_weight(o: LampRoadParams, i: u64, half: f32) -> f32 {
+    match o.gap_index {
+        .Some(gi) => 1.0 - step01(half - 0.5, half + 0.5, (i.to_f32() - gi.to_f32()).abs())
+        .None => 0.0
+    }
+}
+
+priv fn lamp_gap_half(r: LampRoad, o: LampRoadParams) -> f32 {
+    match o.gap_index {
+        .Some(gi) => {
+            let px = std.num.max<f32>(lamp_gap_px(r, o, gi.to_f32()), 0.05)
+            std.num.max<f32>(std.num.max<f32>(0.5 * o.gap_scale - 0.5, 0.25), std.num.min<f32>(13.0 / px, o.gap_spread))
+        }
+        .None => 0.0
+    }
+}
+
+/// How brightly lamp `i` is kindled and not guttered, the gap aside.
+priv fn lamp_road_run(o: LampRoadParams, i: u64) -> f32 {
+    let fi = i.to_f32()
+    let lit = step01(0.0, 1.0, (o.lit_count - fi) / std.num.max<f32>(o.kindle_width, 0.01))
+    let out = if fi >= o.gutter_from - 0.5 { step01(0.0, 1.0, (o.gutter_to - fi) / std.num.max<f32>(o.gutter_width, 0.01)) } else { 0.0 }
+    lit * (1.0 - out)
+}
+
+/// Brightness 0..1 of lamp `i` when the gap reaches `half` lamps either side.
+priv fn lamp_level_at(o: LampRoadParams, i: u64, half: f32) -> f32 {
+    mixf(lamp_road_run(o, i), step01(0.0, 1.0, o.gap_lit), lamp_gap_weight(o, i, half))
+}
+
+/// Brightness 0..1 of lamp `i` under `o`: kindling front, guttered span and the gap
+/// (`gap_scale` lamps wide; from far off the drawn gap is wider still so it can be seen).
+pub fn lamp_road_level(o: LampRoadParams, i: u64) -> f32 {
+    lamp_level_at(o, i, std.num.max<f32>(0.5 * o.gap_scale - 0.5, 0.25))
+}
+
+/// How much of lamp `i` to show when its neighbours are `px` pixels apart: close by, every
+/// lamp; further off, every second, fourth, eighth and sixteenth, so they stay separate
+/// pearls. Each drops out smoothly.
+priv fn lamp_keep(i: u64, px: f32) -> f32 {
+    let stride = std.num.min<f32>(16.0, 5.5 / std.num.max<f32>(px, 0.001))
+    if stride <= 1.0 || i % 16u64 == 0u64 { return 1.0 }
+    let own: f32 = if i % 8u64 == 0u64 { 8.0 } else if i % 4u64 == 0u64 { 4.0 } else if i % 2u64 == 0u64 { 2.0 } else { 1.0 }
+    sat(2.0 * own / stride - 1.0)
+}
+
+/// Lamp ink: full strength while the true core is resolved, easing down with distance to a
+/// floor that still blooms.
+priv fn lamp_ink(o: LampRoadParams, level: f32, need: f32) -> bloodshot.V3 {
+    let k = std.num.min<f32>(1.0, LAMP_CORE_R / std.num.max<f32>(need, 1.0e-4))
+    let e = std.num.max<f32>(9.0 * std.f32.pow(k, 1.15), 2.8)
+    o.color.mul(e * level * o.brightness)
+}
+
+/// Draw the road at time `t`. Every lamp that shows is one small instance; lamps near the
+/// camera get a hull and drive core, the eight nearest lit ones a soft light on their hull and,
+/// up to `halo_count`, a halo volume. From far off the road thins to separate pearls.
+pub fn draw_lamp_road(mut s: bloodshot.Scene3D, t: f32, r: LampRoad, o: LampRoadParams) {
+    let sc = o.place.x.length()
+    let px = lamp_px(o)
+    let half = lamp_gap_half(r, o)
+    let hull_mat = bloodshot.Material3D { albedo: v(0.035, 0.036, 0.04), roughness: 0.45, metallic: 0.8 }
+    // Nearest lit lamps for halos: keep the best eight by distance.
+    let best_i: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let best_d: [f32; 8] = [1.0e30, 1.0e30, 1.0e30, 1.0e30, 1.0e30, 1.0e30, 1.0e30, 1.0e30]
+    for i in 0u64..r.count {
+        let level = lamp_level_at(o, i, half)
+        let p = o.place.point(lamp_local(r.spec, r.count, i.to_f32()))
+        let d = p.sub(o.eye).length()
+        let is_gap = match o.gap_index { .Some(gi) => gi.to_u64() == i, .None => false }
+        let hs = if is_gap { o.gap_scale } else { 1.0 }
+        // A slow breath so the lamps feel held, not painted.
+        let breath = 1.0 + 0.05 * std.f32.sin(0.9 * t + 2.4 * rnd(r.spec.seed, i, 3u64) * TAU)
+        if d < o.near_range * sc {
+            let p1 = o.place.point(lamp_local(r.spec, r.count, i.to_f32() + 0.5))
+            let dir = p1.sub(p).unit()
+            let roll = (rnd(r.spec.seed, i, 5u64) - 0.5) * 0.5
+            let base = bloodshot.Transform3D.look_at(p, p.add(dir), o.place.y.unit().add(o.place.x.unit().mul(roll)))
+            let k = sc * hs
+            let hull_xf = bloodshot.Transform3D { x: base.x.mul(k), y: base.y.mul(k), z: base.z.mul(k), origin: p }
+            let kind = if is_gap { 0u64 } else { (rnd(r.spec.seed, i, 7u64) * 3.0).to_u64() % LAMP_HULLS }
+            s.instance(r.hulls[kind], hull_xf, hull_mat.clone())
+            if level > 0.004 {
+                // The open drive sits at the stern.
+                let core = p.sub(dir.mul(1.02 * k))
+                let cr = 0.20 * k * (0.55 + 0.45 * level)
+                s.instance(r.ball, bloodshot.Transform3D.at(core).scaled(cr, cr, cr), stellar_ink(lamp_ink(o, level * breath, 0.0)))
+                // Keep the eight nearest for halos.
+                let w = 0u64
+                for q in 1u64..8u64 { if best_d[q] > best_d[w] { w = q } }
+                if d < best_d[w] { best_d[w] = d; best_i[w] = i }
+            }
+        } else if level > 0.004 {
+            // A pearl: the true size of its glow close by, never less than a pixel, so the far
+            // road closes up into one fine bright thread instead of thinning out.
+            let glow_r = 0.40 * sc * hs * (0.5 + 0.5 * level)
+            let floor = px * d * (if is_gap { 1.9 } else { 1.0 })
+            let rr = std.num.max<f32>(glow_r, floor)
+            s.instance(r.ball, bloodshot.Transform3D.at(p).scaled(rr, rr, rr), stellar_ink(lamp_ink(o, level, d * px / sc)))
+        }
+    }
+    // Nearest first, so the halos go to the lamps that fill the most of the frame.
+    for a in 0u64..8u64 {
+        for b in (a + 1u64)..8u64 {
+            if best_d[b] < best_d[a] {
+                let td = best_d[a]; best_d[a] = best_d[b]; best_d[b] = td
+                let ti = best_i[a]; best_i[a] = best_i[b]; best_i[b] = ti
+            }
+        }
+    }
+    for q in 0u64..8u64 {
+        if best_d[q] < 1.0e29 {
+            let i = best_i[q]
+            let is_gap = match o.gap_index { .Some(gi) => gi.to_u64() == i, .None => false }
+            let hs = if is_gap { o.gap_scale } else { 1.0 }
+            let level = lamp_level_at(o, i, half)
+            let p = o.place.point(lamp_local(r.spec, r.count, i.to_f32()))
+            let k = sc * hs
+            let fwd = o.place.point(lamp_local(r.spec, r.count, i.to_f32() + 0.5)).sub(p).unit()
+            let core = p.sub(fwd.mul(1.02 * k))
+            let hr = std.num.min<f32>(3.0 * k, 0.46 * r.spec.spacing * sc) * (0.6 + 0.4 * level)
+            if q.to_u32() < o.halo_count {
+                stellar_halo(mut s, r.box, r.halo, p.sub(fwd.mul(0.5 * k)), hr, vmul(o.color, v(1.0, 0.82, 0.62)).mul(0.50 * level * o.brightness))
+            }
+            s.point_light(r.card, bloodshot.PointLight3D {
+                position: core.add(fwd.mul(0.25 * k)).add(o.place.y.unit().mul(0.5 * k)), intensity: o.color.mul(4.0 * level * o.brightness * k * k)
+                softening2: 0.05 * k * k, ignore: 9u8
+            })
+        }
+    }
+}

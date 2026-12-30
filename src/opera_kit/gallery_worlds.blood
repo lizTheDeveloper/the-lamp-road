@@ -1,0 +1,226 @@
+/// Opera kit · gallery shots for the worlds and megastructures part.
+namespace bloodshot.opera_kit
+
+pub const WORLDS_SHOTS: u64 = 13u64
+pub const WORLDS_NAMES: [str; 13] = [
+    "Linden · the inner surface", "Linden · the wheel", "Linden · frozen"
+    "The eggshell · far", "The eggshell · filling the frame", "The eggshell · breaking", "Inside the shell · the ribs wake"
+    "The dead road · the first lantern", "The dead road · to the vanishing point"
+    "Asha · day, night and the ring station", "Asha · one window on the ring", "The Spike", "A gas giant and its rings"
+]
+
+@derive(Copy)
+pub struct WorldsSet {
+    pub ring: RingCity
+    pub egg: Eggshell
+    pub road: Lanterns
+    pub asha: Planet
+    pub station: RingStation
+    pub spike: Spike
+    pub giant: Planet
+    pub rings: PlanetRings
+    pub ball: bloodshot.MeshId
+    pub card: bloodshot.MeshId
+    pub box: bloodshot.MeshId
+    pub halo: bloodshot.VolId
+}
+
+pub fn build_worlds_set(mut g: bloodshot.Geometry3D) -> WorldsSet needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    WorldsSet {
+        ring: build_ring_city(mut g, 7u64)?
+        egg: build_eggshell(mut g, 3u64)?
+        road: build_lanterns(mut g, 9.0)?
+        asha: build_planet(mut g, PlanetSpec { seed: 4u64 })?
+        station: build_ring_station(mut g, 5u64)?
+        spike: build_spike(mut g)?
+        giant: build_planet(mut g, PlanetSpec { seed: 9u64, gas: true, atmosphere: v(0.9, 0.7, 0.45) })?
+        rings: build_planet_rings(mut g, 9u64)?
+        ball: g.add(uv_sphere(64u64, 32u64, false))
+        card: g.add(bloodshot.Mesh3D.panel())
+        box: g.add(wl_volume_box())
+        halo: wl_halo_volume(mut g, 1.5)?
+    }
+}
+
+priv fn wl_g_cam(eye: bloodshot.V3, target: bloodshot.V3, focal: f32) -> bloodshot.Camera3D {
+    bloodshot.Camera3D.photograph(eye, target, target.sub(eye).length(), 0.024, focal, 16.0)
+}
+
+priv fn wl_g_ball_at(c: bloodshot.V3, r: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(c).scaled(r, r, r) }
+
+// ── Linden ───────────────────────────────────────────────────────────────────
+
+/// The ring stood on edge: its axis along world Z, so the floor under ring angle PI/2 has world +Y as "up".
+priv fn wl_g_on_edge() -> bloodshot.Transform3D {
+    bloodshot.Transform3D { x: v(1.0, 0.0, 0.0), y: v(0.0, 0.0, 1.0), z: v(0.0, -1.0, 0.0), origin: v(0.0, 0.0, 0.0) }
+}
+
+/// A camera standing on the ring floor at ring angle `th`, looking along the ring and up by `tilt` radians.
+priv fn linden_floor_cam(th: f32, y: f32, height: f32, tilt: f32, focal: f32) -> bloodshot.Camera3D {
+    let p = wl_g_on_edge()
+    let eye = p.point(ring_city_point(th, y, height))
+    let up = p.vector(v(-std.f32.cos(th), 0.0, -std.f32.sin(th)))
+    let fwd = p.vector(v(-std.f32.sin(th), 0.0, std.f32.cos(th)))
+    wl_g_cam(eye, eye.add(fwd.mul(10.0 * std.f32.cos(tilt))).add(up.mul(10.0 * std.f32.sin(tilt))).add(v(0.0, 0.0, -0.9)), focal)
+}
+
+priv fn linden_low_cam(lt: f32) -> bloodshot.Camera3D {
+    linden_floor_cam(PI * 0.5 - 0.05 + 0.006 * lt, 1.2, 0.5 + 0.02 * lt, 0.80, 0.0115)
+}
+
+priv fn linden_wheel_cam(lt: f32) -> bloodshot.Camera3D {
+    let a = 0.5 + 0.035 * lt
+    wl_g_cam(v(33.0 * std.f32.cos(a), 25.0 - 0.5 * lt, 33.0 * std.f32.sin(a)), v(0.0, -2.0, 0.0), 0.026)
+}
+
+priv fn linden_frozen_cam(lt: f32) -> bloodshot.Camera3D {
+    linden_floor_cam(PI * 0.5 - 0.04 + 0.008 * lt, -0.8, 0.6, 0.80, 0.0115)
+}
+
+priv fn linden(set: WorldsSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    let env = backdrop_env(sky, BackdropParams { strength: 1.0, rotation: 2.2 })
+    // Spin the wheel so its downtown passes under the low camera.
+    let spin = set.ring.downtown - PI * 0.5
+    if i == 0u64 {
+        s.begin_shutter(linden_low_cam(lt), linden_low_cam(lt + shutter), kit_trace(env))
+        s.instance(set.ball, wl_g_ball_at(v(0.0, 0.0, 0.0), 1.25), glow(v(26.0, 19.0, 9.0)))
+        draw_ring_city(mut s, lt, set.ring, RingCityParams { place: wl_g_on_edge(), spin, lights: 0.7, key: v(7000.0, 5600.0, 3600.0), fill: v(0.5, 0.62, 0.95), fill_dir: v(0.75, -0.45, 0.5) })
+    } else if i == 1u64 {
+        s.begin_shutter(linden_wheel_cam(lt), linden_wheel_cam(lt + shutter), kit_trace(env))
+        s.instance(set.ball, wl_g_ball_at(v(0.0, 0.0, 0.0), 1.25), glow(v(26.0, 19.0, 9.0)))
+        draw_ring_city(mut s, lt, set.ring, RingCityParams { spin: 0.01 * lt, key: v(7000.0, 5600.0, 3600.0), fill: v(0.35, 0.42, 0.6), fill_dir: v(-0.5, -0.6, -0.6) })
+    } else {
+        s.begin_shutter(linden_frozen_cam(lt), linden_frozen_cam(lt + shutter), kit_trace(env))
+        // The covered star: a black disc with a thread of dull red around it.
+        s.instance(set.ball, wl_g_ball_at(v(0.0, 0.0, 0.0), 1.25), glow(v(0.0, 0.0, 0.0)))
+        s.instance(set.box, wl_g_ball_at(v(0.0, 0.0, 0.0), 1.9), wl_halo_material(set.halo, v(0.9, 0.07, 0.02), 1.9))
+        draw_ring_city(mut s, lt, set.ring, RingCityParams { place: wl_g_on_edge(), spin, frozen: step01(0.4, 5.0, lt), key: v(90.0, 14.0, 6.0), fill: v(2.6, 3.2, 4.4), fill_dir: v(0.55, -0.7, 0.45) })
+        // The Candle's searchlight, sliding ahead of the camera.
+        let th = PI * 0.5 - 0.04 + 0.008 * lt + 0.09
+        s.point_light(set.card, bloodshot.PointLight3D {
+            position: wl_g_on_edge().point(ring_city_point(th, -0.3 + 0.4 * std.f32.sin(lt * 0.5), 0.75)), intensity: v(5.0, 3.6, 1.9), softening2: 0.01, radius: 0.03
+        })
+    }
+}
+
+// ── The eggshell ─────────────────────────────────────────────────────────────
+
+priv fn egg_cam(i: u64, lt: f32) -> bloodshot.Camera3D {
+    let u = lt / 6.0
+    if i == 3u64 {
+        // Far: the shell small in a wide field, drifting closer.
+        let d = 150.0 - 30.0 * u
+        return wl_g_cam(v(0.55 * d, 0.22 * d, 0.80 * d), v(6.0, -2.0, 0.0), 0.050)
+    }
+    if i == 4u64 {
+        // The long approach, late: the shell fills the frame and keeps growing.
+        let d = 46.0 - 17.0 * u
+        return wl_g_cam(v(0.50 * d, 0.30 * d, 0.81 * d), v(2.0, 1.0, 4.0), 0.032)
+    }
+    if i == 5u64 {
+        let a = 0.9 + 0.08 * u
+        return wl_g_cam(v(74.0 * std.f32.cos(a), 12.0, 74.0 * std.f32.sin(a)), v(0.0, 0.0, 0.0), 0.035)
+    }
+    // Inside, looking across the hollow at Cradle's point.
+    let cp = eggshell_cradle_point()
+    let eye = eggshell_hatch_dir().mul(11.0 - 2.0 * u).add(v(3.0, 2.0 + u, -2.0))
+    wl_g_cam(eye, cp.mul(0.72), 0.018)
+}
+
+priv fn egg(set: WorldsSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    let env = backdrop_env(sky, BackdropParams { strength: 1.0, rotation: 0.6 })
+    s.begin_shutter(egg_cam(i, lt), egg_cam(i, lt + shutter), kit_trace(env))
+    let u = lt / 6.0
+    let key = v(2.9, 2.86, 2.8)
+    let key_dir = v(-0.84, -0.48, 0.12)
+    if i == 3u64 {
+        draw_eggshell(mut s, lt, set.egg, EggshellParams { spread: 0.18 + 0.004 * u, key, key_dir, inside: true })
+    } else if i == 4u64 {
+        draw_eggshell(mut s, lt, set.egg, EggshellParams { spread: 0.18 + 0.004 * u, key, key_dir, inside: true })
+    } else if i == 5u64 {
+        draw_eggshell(mut s, lt, set.egg, EggshellParams { spread: 0.18 + 0.55 * u * u, tumble: 0.25 * u * u, ember: 1.0 - 0.3 * u, key, key_dir })
+    } else {
+        draw_eggshell(mut s, lt, set.egg, EggshellParams { spread: 0.18, ember: 0.12, wake: step01(0.3, 5.6, lt) })
+    }
+}
+
+// ── The dead lantern road ────────────────────────────────────────────────────
+
+priv fn road_eye(i: u64, lt: f32) -> bloodshot.V3 {
+    let u = lt / 6.0
+    if i == 7u64 { return v(-3.6 + 0.5 * u, -1.6 + 0.4 * u, -5.5 + 1.0 * u) }
+    let e = bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.4, y1: 0.0, x2: 0.6, y2: 1.0 }, u)
+    v(-4.5 - 2.5 * e, 0.5 + 6.0 * e, -7.0 - 5.0 * e)
+}
+
+priv fn road_cam(i: u64, lt: f32) -> bloodshot.Camera3D {
+    if i == 7u64 { return wl_g_cam(road_eye(i, lt), v(0.9, 0.9, 30.0), 0.024) }
+    wl_g_cam(road_eye(i, lt), v(1.5, -0.5, 70.0), 0.030)
+}
+
+priv fn road(set: WorldsSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    let env = backdrop_env(sky, BackdropParams { strength: 1.0, rotation: 4.0 })
+    s.begin_shutter(road_cam(i, lt), road_cam(i, lt + shutter), kit_trace(env))
+    let sweep = if i == 7u64 { -1.5 + 1.2 * lt } else { 4.0 + 6.0 * lt }
+    draw_lanterns(mut s, lt, set.road, LanternsParams {
+        eye: road_eye(i, lt), ember_index: if i == 7u64 { 14u32 } else { 46u32 }, ember: 1.0 - 0.12 * lt
+        sweep, key: v(0.9, 1.0, 1.25), key_dir: v(0.75, -0.45, 0.5)
+    })
+}
+
+// ── Asha ─────────────────────────────────────────────────────────────────────
+
+priv fn asha_station_place() -> bloodshot.Transform3D {
+    // Stood on edge facing the camera: local +Y -> world +Z; spun so the hero window's "up" is world +Y.
+    wl_g_on_edge().compose(wl_yaw(0.35 + PI * 0.5))
+}
+
+priv fn asha_cam(i: u64, lt: f32) -> bloodshot.Camera3D {
+    let u = lt / 6.0
+    if i == 9u64 {
+        return wl_g_cam(v(9.0 - 1.5 * u, 4.0, 27.0 - 1.0 * u), v(-1.5, 0.0, 0.0), 0.035)
+    }
+    if i == 10u64 {
+        let p = asha_station_place().point(ring_station_window())
+        return wl_g_cam(p.add(v(0.25 - 0.12 * u, 0.10, 2.6 - 0.9 * u)), p.add(v(0.02, 0.03, 0.0)), 0.050)
+    }
+    if i == 12u64 { return wl_g_cam(v(14.0 - 2.0 * u, 7.0, 34.0), v(1.0, 0.0, 0.0), 0.035) }
+    wl_g_cam(v(2.6 - 0.5 * u, 1.7 - 0.2 * u, -5.5 + 1.5 * u), v(0.4, 0.5, 30.0), 0.028)
+}
+
+priv fn asha(set: WorldsSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    let env = backdrop_env(sky, BackdropParams { strength: 1.0, rotation: 1.4 })
+    s.begin_shutter(asha_cam(i, lt), asha_cam(i, lt + shutter), kit_trace(env))
+    let star = v(7.0, 7.5, 8.8)
+    if i == 9u64 {
+        let l = v(-0.92, 0.22, -0.02).unit()
+        draw_planet(mut s, lt, set.asha, PlanetParams { spin: 0.8 + 0.008 * lt, cloud_spin: 0.004 * lt, sun_dir: l, sun: star })
+        let tilt = bloodshot.Transform3D.at(v(7.2, 0.6, 15.5)).rotated_about(v(1.0, 0.0, 0.3), 1.05).scaled(0.24, 0.24, 0.24)
+        draw_ring_station(mut s, lt, set.station, RingStationParams { place: tilt, spin: 0.05 * lt })
+    } else if i == 10u64 {
+        let l = v(-0.55, 0.45, 0.70).unit()
+        draw_planet(mut s, lt, set.asha, PlanetParams { place: bloodshot.Transform3D.at(v(-17.0, -9.0, -34.0)), spin: 2.0, sun_dir: l, sun: star })
+        draw_ring_station(mut s, lt, set.station, RingStationParams { place: asha_station_place() })
+    } else if i == 12u64 {
+        let l = v(-0.75, 0.30, 0.55).unit()
+        let tip = bloodshot.Transform3D {}.rotated_about(v(0.0, 0.0, 1.0), 0.22)
+        draw_planet(mut s, lt, set.giant, PlanetParams { place: tip, spin: 0.02 * lt, sun_dir: l, sun: v(8.0, 7.6, 7.0), lights: 0.0, clouds: 0.0, air: 0.6 })
+        draw_planet_rings(mut s, lt, set.rings, tip, 0.0)
+    } else {
+        // The star sits just beyond the tip: a visible disc, so use a directional light here.
+        let l = v(-0.03, 0.06, 1.0).unit()
+        s.directional(set.card, l.mul(-1.0), 1.0, v(8.0, 8.6, 10.0))
+        draw_planet(mut s, lt, set.asha, PlanetParams { place: bloodshot.Transform3D.at(v(-27.0, -15.0, 62.0)).scaled(1.5, 1.5, 1.5), spin: 1.0, sun_dir: l })
+        draw_spike(mut s, lt, set.spike, SpikeParams { charge: step01(0.5, 5.6, lt) })
+    }
+}
+
+/// Opens the exposure and draws shot `i` at local time `lt` seconds.
+pub fn draw_worlds_shot(set: WorldsSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    if i <= 2u64 { linden(set, mut s, i, lt, shutter, sky) } else if i <= 6u64 { egg(set, mut s, i, lt, shutter, sky) } else if i <= 8u64 { road(set, mut s, i, lt, shutter, sky) } else { asha(set, mut s, i, lt, shutter, sky) }
+}
+
+/// Star-spike amount for `kit_grade` per shot.
+pub fn worlds_shot_spikes(i: u64) -> f32 {
+    if i <= 1u64 { 0.03 } else if i == 11u64 { 0.0008 } else { 0.0 }
+}

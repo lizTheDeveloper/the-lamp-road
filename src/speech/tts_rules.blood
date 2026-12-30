@@ -1,0 +1,538 @@
+/// English letter-to-sound rules for the speech synthesizer, in the context-rule form of the 1976
+/// Naval Research Laboratory report (Elovitz, Johnson, McHugh, Shore: "Automatic Translation of
+/// English Text to Phonetics by Means of Letter-to-Sound Rules", public domain), extended for
+/// common suffixes and digraphs. Each rule reads `left[match]right=PHONES`; the first rule whose
+/// bracketed letters and contexts fit wins. Context symbols:
+/// `#` one or more vowels · `:` zero or more consonants · `^` one consonant · `.` a voiced consonant ·
+/// `+` a front vowel (E, I, Y) · `%` a suffix (E, ER, ES, ED, ING, ELY) · `&` a sibilant ·
+/// `@` a consonant after which long U loses its Y glide · a space is a word edge.
+/// Words the rules get wrong belong in the lexicon (`tts_lexicon*`).
+namespace bloodshot
+
+priv struct LtsRule {
+    left: str
+    mid: str
+    right: str
+    out: str
+}
+
+priv const LTS_RULES_A: str = r#"
+ [A] =AX
+ [ARE] =AA R
+ [AR]O=AX R
+[AR]#=EH R
+ ^[AS]#=EY S
+[A]WA=AX
+[AW]=AO
+ :[ANY]=EH N IY
+[A]^+#=EY
+#:[ALLY]=AX L IY
+ [AL]#=AX L
+[AGAIN]=AX G EH N
+#:[AG]E=IH JH
+[A]^+:#=AE
+ :[A]^+ =EY
+[A]^%=EY
+ [ARR]=AX R
+[ARR]=AE R
+ :[AR] =AA R
+[AR] =ER
+[AR]=AA R
+[AIR]=EH R
+[AI]=EY
+[AY]=EY
+[AU]=AO
+#:[AL] =AX L
+#:[ALS] =AX L Z
+[ALK]=AO K
+[AL]^=AO L
+ :[ABLE]=EY B AX L
+[ABLE]=AX B AX L
+[ANG]+=EY N JH
+[ATURE]=EY CH ER
+#:[A] =AX
+[A]=AE
+ [BE]^#=B IH
+[BEING]=B IY IH NG
+ [BOTH] =B OW TH
+ [BUS]#=B IH Z
+[BUIL]=B IH L
+[BB]=B
+M[B] =
+[B]=B
+ [CH]^=K
+^E[CH]=K
+[CH]=CH
+ S[CI]#=S AY
+[CI]A=SH
+[CI]O=SH
+[CI]EN=SH
+[CC]+=K S
+[CC]=K
+[C]+=S
+[CK]=K
+[COM]%=K AH M
+[C]=K
+#:[DED] =D IH D
+.E[D] =D
+#^:E[D] =T
+ [DE]^#=D IH
+ [DO] =D UW
+ [DOES]=D AH Z
+ [DOING]=D UW IH NG
+ [DOW]=D AW
+[DU]A=JH UW
+[DGE]=JH
+[DG]=JH
+[DD]=D
+[D]=D
+#:[E] =
+'^:[E] =
+ :[E] =IY
+#[ED] =D
+#:[E]D =
+[EV]ER=EH V
+[E]^%=IY
+[ERI]#=IY R IY
+[ERI]=EH R IH
+#:[ER]#=ER
+[ER]#=EH R
+[ER]=ER
+ [EVEN]=IY V AX N
+#:[E]W=
+@[EW]=UW
+[EW]=Y UW
+[E]O=IY
+#:&[ES] =IH Z
+#:[E]S =
+#:[ELY] =L IY
+#:[EMENT]=M AX N T
+[EFUL]=F AX L
+[EE]=IY
+[EARN]=ER N
+ [EAR]^=ER
+[EAD]=EH D
+#:[EA] =IY AX
+[EA]SU=EH
+[EA]=IY
+[EIGH]=EY
+[EI]=IY
+ [EYE]=AY
+[EY]=IY
+[EU]=Y UW
+#:[EN] =AX N
+#:[EL] =AX L
+[E]=EH
+[FUL]=F AX L
+[FF]=F
+[F]=F
+[GIV]=G IH V
+ [G]I^=G
+[GE]T=G EH
+SU[GGES]=G JH EH S
+[GG]=G
+ B#[G]=G
+[G]+=JH
+[GREAT]=G R EY T
+#[GH]=F
+ [GN]=N
+[GN] =N
+[GH]=G
+[G]=G
+ [HAV]=HH AE V
+ [HERE]=HH IY R
+ [HOUR]=AW ER
+[HOW]=HH AW
+[H]#=HH
+[H]=
+ [IN]=IH N
+ [I] =AY
+[IN]D=AY N
+[IER]=IY ER
+#:R[IED] =IY D
+[IED] =AY D
+[IEN]=IY EH N
+[IE]T=AY EH
+ :[I]%=AY
+[I]%=IY
+[IE]=IY
+[I]^+:#=IH
+[IR]#=AY R
+[IZ]%=AY Z
+[IS]%=AY Z
+[I]D%=AY
++^[I]^+=IH
+[I]T%=AY
+#^:[I]^+=IH
+[I]^+=AY
+[IR]=ER
+[IGH]=AY
+[ILD]=AY L D
+[IGN] =AY N
+[IGN]^=AY N
+[IGN]%=AY N
+[IQUE]=IY K
+[I]=IH
+[J]=JH
+ [K]N=
+[K]=K
+[LO]C#=L OW
+L[L]=
+#^:[L]%=AX L
+[LEAD]=L IY D
+[L]=L
+[MOV]=M UW V
+[MM]=M
+[M]=M
+E[NG]+=N JH
+[NG]R=NG G
+[NG]#=NG G
+[NGL]%=NG G AX L
+[NG]=NG
+[NK]=NG K
+ [NOW] =N AW
+[NN]=N
+[N]=N
+"#
+
+priv const LTS_RULES_B: str = r#"
+[OF] =AX V
+[OROUGH]=ER OW
+#:[OR] =ER
+#:[ORS] =ER Z
+[OR]=AO R
+ [ONE]=W AH N
+[OW]=OW
+ [OVER]=OW V ER
+[OV]=AH V
+[O]^%=OW
+[O]^EN=OW
+[O]^I#=OW
+[OL]D=OW L
+[OUGHT]=AO T
+[OUGH]=AH F
+ [OU]=AW
+H[OU]S#=AW
+[OUS]=AX S
+[OUR]=AO R
+[OULD]=UH D
+^[OU]^L=AH
+[OUP]=UW P
+[OU]=AW
+[OY]=OY
+[OING]=OW IH NG
+[OI]=OY
+[OOR]=AO R
+[OOK]=UH K
+[OOD]=UH D
+[OO]=UW
+[O]E=OW
+[O] =OW
+[OA]=OW
+ [ONLY]=OW N L IY
+ [ONCE]=W AH N S
+[ON'T]=OW N T
+C[O]N=AA
+[O]NG=AO
+ ^:[O]N=AH
+I[ON]=AX N
+#:[ON] =AX N
+#^[ON]=AX N
+[O]ST =OW
+[OF]^=AO F
+[OTHER]=AH DH ER
+[OSS] =AO S
+#^:[OM]=AH M
+[O]=AA
+[PH]=F
+[PEOP]=P IY P
+[POW]=P AW
+[PUT] =P UH T
+[PP]=P
+ [PS]=S
+[P]=P
+[QUAR]=K W AO R
+[QU]=K W
+[Q]=K
+ [RE]^#=R IY
+[RR]=R
+ [RH]=R
+[R]=R
+[SH]=SH
+#[SION]=ZH AX N
+[SOME]=S AH M
+#[SUR]#=ZH ER
+[SUR]#=SH ER
+#[SU]#=ZH UW
+#[SSU]#=SH UW
+#[SED] =Z D
+#[S]#=Z
+[SAID]=S EH D
+^[SION]=SH AX N
+[S]S=
+.[S] =Z
+#:.E[S] =Z
+#^:##[S] =Z
+#^:#[S] =S
+U[S] =S
+ :#[S] =Z
+ [SCH]=S K
+[S]C+=
+#[SM]=Z AX M
+#[SN]'=Z AX N
+[STLE]=S AX L
+[S]=S
+ [THE] =DH AX
+[TO] =T UW
+[THAT] =DH AE T
+ [THIS] =DH IH S
+ [THEY]=DH EY
+ [THERE]=DH EH R
+[THER]=DH ER
+[THEIR]=DH EH R
+ [THAN] =DH AE N
+ [THEM] =DH EH M
+[THESE] =DH IY Z
+ [THEN]=DH EH N
+[THROUGH]=TH R UW
+[THOSE]=DH OW Z
+[THOUGH] =DH OW
+ [THUS]=DH AH S
+[TH]=TH
+#:[TED] =T IH D
+S[TI]#N=CH
+[TI]O=SH
+[TI]A=SH
+[TIEN]=SH AX N
+[TUR]#=CH ER
+[TU]A=CH UW
+ [TWO]=T UW
+[TCH]=CH
+[TT]=T
+[T]=T
+ [UN]I=Y UW N
+ [UN]=AH N
+ [UPON]=AX P AA N
+@[UR]#=UH R
+[UR]#=Y UH R
+[UR]=ER
+[U]^ =AH
+[U]^^=AH
+[UY]=AY
+ G[U]#=
+G[U]%=
+G[U]#=W
+#N[U]=Y UW
+@[U]=UW
+[U]=Y UW
+[VIEW]=V Y UW
+[V]=V
+ [WERE]=W ER
+[WA]S=W AA
+[WA]T=W AA
+[WHERE]=W EH R
+[WHAT]=W AH T
+[WHOL]=HH OW L
+[WHO]=HH UW
+[WH]=W
+[WAR]=W AO R
+[WOR]^=W ER
+[WR]=R
+[W]=W
+[X]=K S
+[YOUNG]=Y AH NG
+ [YOU]=Y UW
+ [YES]=Y EH S
+ [Y]=Y
+#^:[Y] =IY
+#^:[Y]I=IY
+ :[Y] =AY
+ :[Y]#=AY
+ :[Y]^+:#=IH
+ :[Y]^#=AY
+[Y]=IH
+[ZZ]=Z
+[Z]=Z
+"#
+
+priv fn lts_is_vowel(c: u8) -> bool {
+    c == 'A' || c == 'E' || c == 'I' || c == 'O' || c == 'U' || c == 'Y'
+}
+
+priv fn lts_is_cons(c: u8) -> bool {
+    c >= 'A' && c <= 'Z' && !lts_is_vowel(c)
+}
+
+priv fn lts_is_voiced(c: u8) -> bool {
+    c == 'B' || c == 'D' || c == 'V' || c == 'G' || c == 'J' || c == 'L' || c == 'M' || c == 'N' || c == 'R' || c == 'W' || c == 'Z'
+}
+
+priv fn lts_at(text: [u8], i: i64) -> u8 {
+    if i < 0 || i >= text.len().to_i64() { ' ' } else { text[i.to_u64()] }
+}
+
+/// Matches `pat[0, pn)` right-to-left against `text` ending at index `ti` (inclusive).
+priv fn lts_left(text: [u8], ti: i64, pat: [u8], pn: u64) -> bool {
+    if pn == 0 { return true }
+    let c = pat[pn - 1]
+    let t = lts_at(text, ti)
+    if c == '#' {
+        if !lts_is_vowel(t) { return false }
+        let k = ti
+        while lts_is_vowel(lts_at(text, k)) {
+            if lts_left(text, k - 1, pat, pn - 1) { return true }
+            k -= 1
+        }
+        return false
+    }
+    if c == ':' {
+        let k = ti
+        if lts_left(text, k, pat, pn - 1) { return true }
+        while lts_is_cons(lts_at(text, k)) {
+            k -= 1
+            if lts_left(text, k, pat, pn - 1) { return true }
+        }
+        return false
+    }
+    if c == '^' { return lts_is_cons(t) && lts_left(text, ti - 1, pat, pn - 1) }
+    if c == '.' { return lts_is_voiced(t) && lts_left(text, ti - 1, pat, pn - 1) }
+    if c == '+' { return (t == 'E' || t == 'I' || t == 'Y') && lts_left(text, ti - 1, pat, pn - 1) }
+    if c == '&' {
+        if t == 'H' {
+            let u = lts_at(text, ti - 1)
+            if (u == 'C' || u == 'S') && lts_left(text, ti - 2, pat, pn - 1) { return true }
+        }
+        return (t == 'S' || t == 'C' || t == 'G' || t == 'Z' || t == 'X' || t == 'J') && lts_left(text, ti - 1, pat, pn - 1)
+    }
+    if c == '@' {
+        if t == 'H' {
+            let u = lts_at(text, ti - 1)
+            if (u == 'T' || u == 'C' || u == 'S') && lts_left(text, ti - 2, pat, pn - 1) { return true }
+        }
+        return (t == 'T' || t == 'S' || t == 'R' || t == 'D' || t == 'L' || t == 'Z' || t == 'N' || t == 'J')
+            && lts_left(text, ti - 1, pat, pn - 1)
+    }
+    t == c && lts_left(text, ti - 1, pat, pn - 1)
+}
+
+priv fn lts_starts(text: [u8], ti: i64, lit: [u8]) -> bool {
+    for k in 0..lit.len() {
+        if lts_at(text, ti + k.to_i64()) != lit[k] { return false }
+    }
+    true
+}
+
+/// Matches `pat[pi, ..)` left-to-right against `text` starting at index `ti`.
+priv fn lts_right(text: [u8], ti: i64, pat: [u8], pi: u64) -> bool {
+    if pi >= pat.len() { return true }
+    let c = pat[pi]
+    let t = lts_at(text, ti)
+    if c == '#' {
+        let k = ti
+        while lts_is_vowel(lts_at(text, k)) {
+            k += 1
+            if lts_right(text, k, pat, pi + 1) { return true }
+        }
+        return false
+    }
+    if c == ':' {
+        let k = ti
+        if lts_right(text, k, pat, pi + 1) { return true }
+        while lts_is_cons(lts_at(text, k)) {
+            k += 1
+            if lts_right(text, k, pat, pi + 1) { return true }
+        }
+        return false
+    }
+    if c == '^' { return lts_is_cons(t) && lts_right(text, ti + 1, pat, pi + 1) }
+    if c == '.' { return lts_is_voiced(t) && lts_right(text, ti + 1, pat, pi + 1) }
+    if c == '+' { return (t == 'E' || t == 'I' || t == 'Y') && lts_right(text, ti + 1, pat, pi + 1) }
+    if c == '%' {
+        if lts_starts(text, ti, "ING") && lts_right(text, ti + 3, pat, pi + 1) { return true }
+        if lts_starts(text, ti, "ELY") && lts_right(text, ti + 3, pat, pi + 1) { return true }
+        if t == 'E' {
+            let u = lts_at(text, ti + 1)
+            if (u == 'R' || u == 'S' || u == 'D') && lts_right(text, ti + 2, pat, pi + 1) { return true }
+            if !(u >= 'A' && u <= 'Z') && lts_right(text, ti + 1, pat, pi + 1) { return true }
+        }
+        return false
+    }
+    if c == '&' {
+        if (t == 'C' || t == 'S') && lts_at(text, ti + 1) == 'H' && lts_right(text, ti + 2, pat, pi + 1) { return true }
+        return (t == 'S' || t == 'C' || t == 'G' || t == 'Z' || t == 'X' || t == 'J') && lts_right(text, ti + 1, pat, pi + 1)
+    }
+    if c == '@' {
+        if (t == 'T' || t == 'C' || t == 'S') && lts_at(text, ti + 1) == 'H' && lts_right(text, ti + 2, pat, pi + 1) { return true }
+        return (t == 'T' || t == 'S' || t == 'R' || t == 'D' || t == 'L' || t == 'Z' || t == 'N' || t == 'J')
+            && lts_right(text, ti + 1, pat, pi + 1)
+    }
+    t == c && lts_right(text, ti + 1, pat, pi + 1)
+}
+
+priv fn lts_parse(src: str, mut rules: Vec<LtsRule>) {
+    let d: [u8] = src
+    let at: u64 = 0
+    while at < d.len() {
+        let end = d.find_byte(at, d.len(), '\n')
+        let line = d[at..end]
+        at = end + 1
+        let lb = line.find_byte(0, line.len(), '[')
+        let rb = line.find_byte(0, line.len(), ']')
+        let eq = line.find_byte(0, line.len(), '=')
+        if lb >= line.len() || rb >= line.len() || eq >= line.len() || rb < lb || eq < rb { continue }
+        rules.push(LtsRule {
+            left: std.text.from_utf8_lossy(line[0..lb])
+            mid: std.text.from_utf8_lossy(line[(lb + 1)..rb])
+            right: std.text.from_utf8_lossy(line[(rb + 1)..eq])
+            out: std.text.from_utf8_lossy(line[(eq + 1)..line.len()])
+        })
+    }
+}
+
+/// Parses the rule tables. `first[k]` is the index of the first rule for letter `'A' + k`.
+priv fn lts_rules(mut first: Vec<u64>) -> Vec<LtsRule> {
+    let rules: Vec<LtsRule> = Vec.with_capacity(420)
+    lts_parse(LTS_RULES_A, mut rules)
+    lts_parse(LTS_RULES_B, mut rules)
+    for k in 0..27 { first.push(rules.len()) }
+    let i: u64 = rules.len()
+    while i > 0 {
+        i -= 1
+        let m: [u8] = rules[i].mid
+        if m.len() > 0 && m[0] >= 'A' && m[0] <= 'Z' { first[(m[0] - 'A').to_u64()] = i }
+    }
+    rules
+}
+
+/// Applies the rules to an upper-case word, appending space-separated phones to `out`.
+priv fn lts_apply(rules: [LtsRule], first: [u64], word: [u8], mut out: std.bytes.Bytes) {
+    let n = word.len().to_i64()
+    let pos: i64 = 0
+    while pos < n {
+        let c = word[pos.to_u64()]
+        if !(c >= 'A' && c <= 'Z') {
+            pos += 1
+            continue
+        }
+        let start = first[(c - 'A').to_u64()]
+        let hit = false
+        let r = start
+        while r < rules.len() {
+            let rule = rules[r]
+            let mid: [u8] = rule.mid
+            if mid[0] != c { break }
+            let left: [u8] = rule.left
+            if lts_starts(word, pos, mid) && lts_left(word, pos - 1, left, left.len()) && lts_right(word, pos + mid.len().to_i64(), rule.right, 0) {
+                if rule.out.len() > 0 {
+                    if out.len() > 0 { out.push_byte(' ') }
+                    out.push_str(rule.out)
+                }
+                pos += mid.len().to_i64()
+                hit = true
+                break
+            }
+            r += 1
+        }
+        if !hit { pos += 1 }
+    }
+}

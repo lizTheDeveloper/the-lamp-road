@@ -1,0 +1,263 @@
+/// Act IV · the battle of Asha.
+namespace bloodshot.opera
+
+// ── a4s1 · two fleets ────────────────────────────────────────────────────────
+
+priv fn canyon_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, c.len, t)
+    cam(v(2.5 - 2.0 * u, 3.0 - 1.5 * u, -172.0 + 34.0 * (0.8 * u + 0.2 * glide(u))), v(-4.0, 3.0, 60.0), 0.020)
+}
+
+/// a4s1 · the canyon between two fleets, and the first line of light across it.
+pub fn two_fleets(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = canyon_cam(c, c.t)
+    c.expose(mut s, lens, canyon_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_EMBER, 1.3, 0.9), Budget { bounces: 2u32 }))
+    let _ = asha_lantern(k, c, mut s, 0.0, 1.0, 0.0, 5.4)
+    asha_world(k, c, mut s, 1.0)
+    let a = wall_concord(lens.eye, wall_count(c))
+    let b = wall_reach(lens.eye, wall_count(c))
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.concord, a)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.reach, b)
+    // Everything is still. Then one thin beam crosses the gap.
+    let at = c.line(2, c.len - 8.0) - 1.6
+    let from = bloodshot.opera_kit.fleet_ship_pose(a, 31u64, c.t).origin
+    let to = bloodshot.opera_kit.fleet_ship_pose(b, 52u64, c.t).origin
+    bloodshot.opera_kit.draw_beam(mut s, k.fx, bloodshot.opera_kit.BeamParams { from, to, radius: 0.09, level: bloodshot.opera_kit.fx_ramp(c.t, at, 1.0, c.len, 1.0) })
+    look(0.006, 1.0)
+}
+
+// ── a4s2 · the battle ────────────────────────────────────────────────────────
+
+priv fn battle_break_at(c: Ctx) -> f32 { c.len * 0.34 }
+priv fn battle_lock_at(c: Ctx) -> f32 { c.line(0, c.len * 0.72) - 3.0 }
+/// When the black leaves begin to slide across the star.
+priv fn battle_dark_at(c: Ctx) -> f32 { battle_lock_at(c) - 16.0 }
+
+priv const BROKEN_AT: bloodshot.V3 = bloodshot.V3 { x: -9.0, y: 7.0, z: -62.0 }
+
+priv fn battle_glide_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, battle_break_at(c), t)
+    cam(v(-15.0 + 9.0 * u, 12.0 - 3.0 * u, -156.0 + 30.0 * u), v(4.0, -2.0, -20.0), 0.024)
+}
+
+priv fn battle_break_cam(c: Ctx, st: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, battle_lock_at(c) - battle_break_at(c), st)
+    cam(orbit(BROKEN_AT, 21.0 - 3.0 * u, 2.25 + 0.30 * u, 0.16 + 0.05 * u), BROKEN_AT.add(v(0.0, -0.5, 1.0)), 0.030)
+}
+
+/// Locked off, a long lens up the canyon at the star: the battle in silhouette in front of it.
+priv fn battle_lock_cam() -> bloodshot.Camera3D {
+    let aim = v(-6.0, 4.0, 30.0)
+    let from = aim.sub(ASHA_S.unit().mul(230.0)).add(v(0.0, -5.0, 0.0))
+    cam(from, from.add(asha_near().sub(from).unit().mul(100.0)).add(v(6.0, -3.5, 0.0)), 0.085)
+}
+
+/// a4s2 · a battle whose sun goes out while it is being fought.
+pub fn battle(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let break_at = battle_break_at(c)
+    let lock_at = battle_lock_at(c)
+    let env = k.sky(SKY_EMBER, 1.3, 0.9)
+    let lens = if c.t < break_at { battle_glide_cam(c, c.t) } else if c.t < lock_at { battle_break_cam(c, c.t - break_at) } else { battle_lock_cam() }
+    // At 540 rows and under, one bounce: the trace was 25 to 42 ms of a 33 ms frame with two, and it is
+    // the hulls' second bounce that costs (measured: 14 to 20 ms with one). The star and the sky light
+    // the fleets directly, so the picture is the same to within the grain (about 2% brighter with two).
+    let budget = Budget { bounces: if c.tier >= 2u32 { 1u32 } else { 2u32 } }
+    if c.t < break_at {
+        c.expose(mut s, lens, battle_glide_cam(c, c.t + c.shutter_s), c.trace(env, budget))
+    } else if c.t < lock_at {
+        c.expose_shot(mut s, lens, battle_break_cam(c, c.t - break_at + c.shutter_s), c.t - break_at, c.trace(env, budget))
+    } else {
+        c.expose_shot(mut s, lens, lens, c.t - lock_at, c.trace(env, budget))
+    }
+    // Black leaves slide across the star: white to amber to red, until half of it is gone.
+    let dark_at = battle_dark_at(c)
+    let close = 0.60 * ramp(dark_at, c.len + 2.0, c.t)
+    let light = asha_lantern(k, c, mut s, close, 1.0, 0.0, 5.4)
+    asha_world(k, c, mut s, 1.0 + 0.6 * (1.0 - light))
+    let n = wall_count(c)
+    let a = wall_concord(lens.eye, n)
+    let b = wall_reach(lens.eye, n)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.concord, a)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.reach, b)
+    let tb = c.t + 20.0
+    let low = c.tier >= 3u32
+    bloodshot.opera_kit.draw_battle(mut s, k.fx, tb, a, b, bloodshot.opera_kit.BattleParams {
+        seed: 6u64, intensity: ramp(-4.0, 9.0, c.t), beams: if low { 16u32 } else { 26u32 }, swarms: if low { 2u32 } else { 4u32 }, blooms: if low { 3u32 } else { 5u32 }
+    })
+    let fighters: u32 = if c.t >= break_at && c.t < lock_at { 0u32 } else if low { 70u32 } else { 150u32 }
+    bloodshot.opera_kit.draw_fighters(mut s, k.fx, tb, bloodshot.opera_kit.FighterParams { seed: 1u64, count: fighters, from: v(-30.0, 6.0, -120.0), to: v(30.0, -8.0, -20.0), spread: 9.0, progress: 0.20 + 0.008 * c.t, level: 0.5, color: bloodshot.opera_kit.concord_fire() })
+    bloodshot.opera_kit.draw_fighters(mut s, k.fx, tb, bloodshot.opera_kit.FighterParams { seed: 2u64, count: fighters, from: v(30.0, -4.0, -125.0), to: v(-30.0, 6.0, -25.0), spread: 9.0, progress: 0.20 + 0.008 * c.t, level: 0.5, color: bloodshot.opera_kit.reach_fire() })
+    // A capital ship breaks in two with the calm of a glacier.
+    if c.t > break_at - 6.0 {
+        bloodshot.opera_kit.draw_broken_ship(mut s, k.fx, c.t, k.broken, bloodshot.opera_kit.BreakParams {
+            place: bow_to(BROKEN_AT, v(0.9, -0.1, 0.4), v(0.1, 1.0, 0.0), 1.0), age: 1.0 * (c.t - (break_at - 6.0)), seed: 9u64
+        })
+    }
+    look(0.0015, 1.0)
+}
+
+// ── a4s3 · wait ──────────────────────────────────────────────────────────────
+
+priv fn wait_cut(c: Ctx) -> f32 { c.line(4, c.len * 0.55) - 0.6 }
+
+priv fn wait_scout(c: Ctx, t: f32) -> bloodshot.V3 {
+    // Racing up the canyon toward the closing star.
+    let s0 = v(-8.0, 6.0, 40.0)
+    s0.add(asha_near().sub(s0).unit().mul(5.5 * t + 0.02 * t * t)).add(v(0.5 * std.f32.sin(0.5 * t), 0.35 * std.f32.sin(0.37 * t), 0.0))
+}
+
+priv fn wait_shoulder_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let p = wait_scout(c, t)
+    let to = asha_near().sub(p).unit()
+    let side = to.cross(v(0.0, 1.0, 0.0)).unit()
+    cam(p.sub(to.mul(4.6)).add(side.mul(1.5)).add(v(0.0, 0.9, 0.0)), vmix(p, asha_near(), 0.5), 0.050)
+}
+
+priv fn wait_close_cam(st: f32, len: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, len, st)
+    let at = asha_near()
+    let back = ASHA_S.unit().mul(-1.0)
+    let eye = at.add(bloodshot.Transform3D {}.rotated_about(v(0.0, 1.0, 0.0), 0.35 - 0.2 * u).vector(back).mul(ASHA_NEAR_R * (5.4 - 0.5 * u))).add(v(0.0, ASHA_NEAR_R * 0.7, 0.0))
+    cam(eye, at.add(v(0.0, ASHA_NEAR_R * 0.15, 0.0)), 0.040)
+}
+
+/// a4s3 · the petals of the dark, stopping half shut.
+pub fn wait(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let cut = wait_cut(c)
+    let env = k.sky(SKY_EMBER, 1.3, 0.9)
+    if c.t < cut {
+        c.expose(mut s, wait_shoulder_cam(c, c.t), wait_shoulder_cam(c, c.t + c.shutter_s), c.trace(env, Budget { bounces: 2u32 }))
+    } else {
+        let st = c.t - cut
+        c.expose_shot(mut s, wait_close_cam(st, c.len - cut), wait_close_cam(st + c.shutter_s, c.len - cut), st, c.trace(env, Budget { bounces: 2u32 }))
+    }
+    // They go on closing until her last line, and there they stop.
+    let stop = c.line(7, c.len - 4.0)
+    let close = 0.60 + 0.40 * ramp(-8.0, stop, c.t)
+    let bars = 1.0 - 0.22 * ramp(cut, stop, c.t)
+    let _ = asha_lantern(k, c, mut s, close, bars, 0.0, 5.4)
+    let p = wait_scout(c, c.t)
+    bloodshot.opera_kit.draw_scout(mut s, c.t, k.ships, bloodshot.opera_kit.ScoutParams {
+        place: nose_to(p, asha_near(), v(0.15 * std.f32.sin(0.5 * c.t), 1.0, 0.0), 0.5), halo: if c.volumes(false) && c.t < cut { 0.8 } else { 0.0 }, engine: 1.0
+    })
+    look(0.0015, 1.0)
+}
+
+// ── a4s4 · breaking lamps ────────────────────────────────────────────────────
+
+priv fn lamps_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    // The slowest move in the film: a drift across a battle that has frozen.
+    let u = span(0.0, c.len, t)
+    cam(v(64.0 - 18.0 * u, -14.0 + 3.0 * u, -182.0 + 6.0 * u), v(-34.0, 30.0, 60.0), 0.022)
+}
+
+/// a4s4 · two fleets standing still in the light from a half-eaten star.
+pub fn breaking_lamps(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = lamps_cam(c, c.t)
+    c.expose(mut s, lens, lamps_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_EMBER, 1.3, 0.8), Budget { bounces: 2u32 }))
+    let _ = asha_lantern(k, c, mut s, 1.0, 0.78, 1.0, 5.4)
+    asha_world(k, c, mut s, 1.6)
+    let n = wall_count(c)
+    let a = wall_concord(lens.eye, n)
+    let b = wall_reach(lens.eye, n)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.concord, a)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.reach, b)
+    // A few beams still cross and one more ship blooms; then the voice, and the beams stop, one by one.
+    let ask = c.line(2, c.len * 0.4)
+    let intensity = 0.34 * (1.0 - ramp(ask + 0.5, ask + 8.0, c.t))
+    bloodshot.opera_kit.draw_battle(mut s, k.fx, c.t + 120.0, a, b, bloodshot.opera_kit.BattleParams { seed: 6u64, intensity, beams: 26u32, swarms: 0u32, blooms: 0u32 })
+    bloodshot.opera_kit.draw_explosion(mut s, k.fx, bloodshot.opera_kit.ExplosionParams { seed: 4u64, at: v(-30.0, 9.0, 24.0), radius: 8.0, age: c.t - 3.0, life: 11.0, soft: c.volumes(false) })
+    // The ship that broke, still drifting apart.
+    bloodshot.opera_kit.draw_broken_ship(mut s, k.fx, c.t, k.broken, bloodshot.opera_kit.BreakParams {
+        place: bow_to(BROKEN_AT, v(0.9, -0.1, 0.4), v(0.1, 1.0, 0.0), 1.0), age: 90.0 + 0.6 * c.t, seed: 9u64
+    })
+    look(0.0, 1.05)
+}
+
+// ── a4s5 · one thousand ──────────────────────────────────────────────────────
+
+priv const A45_BRIDGE: bloodshot.V3 = bloodshot.V3 { x: 2.0, y: 4.0, z: -206.0 }
+priv const A45_VERDICT: bloodshot.V3 = bloodshot.V3 { x: -22.0, y: -6.0, z: -96.0 }
+
+priv fn a45_bridge_place() -> bloodshot.Transform3D {
+    // Looks up the canyon, turned a little toward the star.
+    bloodshot.Transform3D.look_at(A45_BRIDGE, A45_BRIDGE.add(v(-0.22, 0.10, 1.0)), v(0.0, 1.0, 0.0)).scaled(0.04, 0.04, 0.04)
+}
+
+priv fn a45_out(c: Ctx) -> f32 { c.line(5, c.len * 0.45) + 1.0 }
+
+priv fn a45_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let room = a45_bridge_place()
+    let out = a45_out(c)
+    let u_in = 0.5 * span(0.0, out, t) + 0.5 * settle(span(0.0, out, t))
+    let eye_in = room.point(vmix(v(-0.4, 1.55, 2.6), v(0.0, 1.6, -3.3), u_in))
+    // Through the glass, over the turning fleets, and to rest on the one ship that has not turned.
+    let e = glide(span(out, c.line(8, c.len * 0.8) + 2.0, t))
+    let rest = A45_VERDICT.add(v(30.0, 11.0, -44.0))
+    let eye = vmix(eye_in, rest, e).add(v(0.0, 7.0 * std.f32.sin(PI * e), 0.0))
+    let tgt_in = room.point(v(0.0, 1.5, -60.0))
+    cam(eye, vmix(vmix(tgt_in, v(0.0, 0.0, 40.0), glide(span(0.0, 0.5, e))), A45_VERDICT.add(v(0.0, 1.0, 6.0)), glide(span(0.45, 1.0, e))), mixf(0.022, 0.028, e))
+}
+
+/// The plan drawn on the glass: a line of bright dots from Asha to a small gold ring.
+priv fn road_on_glass(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) {
+    let room = a45_bridge_place()
+    let n = 26u64
+    let drawn = span(c.line(0, 2.0) + 1.0, c.line_end(1, 14.0), c.t) * (n.to_f32() + 1.0)
+    let fade = 1.0 - ramp(a45_out(c) - 1.0, a45_out(c) + 2.0, c.t)
+    if fade <= 0.01 { return }
+    let from = v(-2.3, 2.05, -3.12)
+    let to = v(2.2, 1.25, -3.12)
+    for i in 0u64..n {
+        let lv = ramp(i.to_f32(), i.to_f32() + 1.5, drawn) * fade
+        if lv > 0.01 {
+            let at = room.point(vmix(from, to, i.to_f32() / n.to_f32()))
+            s.instance(k.ball, bloodshot.Transform3D.at(at).scaled(0.0007, 0.0007, 0.0007), ink(v(1.0, 0.80, 0.50).mul(7.0 * lv)))
+        }
+    }
+    // The ring: the Furnace.
+    let lv = ramp(n.to_f32(), n.to_f32() + 1.0, drawn) * fade
+    if lv > 0.01 {
+        for j in 0u64..14u64 {
+            let a = TAU * j.to_f32() / 14.0
+            let at = room.point(to.add(v(0.16 + 0.10 * std.f32.cos(a), 0.10 * std.f32.sin(a), 0.0)))
+            s.instance(k.ball, bloodshot.Transform3D.at(at).scaled(0.0006, 0.0006, 0.0006), ink(v(1.0, 0.62, 0.20).mul(8.0 * lv)))
+        }
+    }
+}
+
+/// a4s5 · two fleets turning to face the same way.
+pub fn one_thousand(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = a45_cam(c, c.t)
+    c.expose(mut s, lens, a45_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_EMBER, 1.3, 0.8), Budget { bounces: 3u32 }))
+    let inside = c.t < a45_out(c) + 3.0
+    let _ = asha_lantern(k, c, mut s, 1.0, 0.78, if inside { 0.0 } else { 0.8 }, 5.4)
+    asha_world(k, c, mut s, 1.6)
+    // Away from each other and on to the same heading: down the road.
+    let turn = span(a45_out(c) - 2.0, a45_out(c) + 30.0, c.t)
+    let heading = v(0.30, 0.16, 1.0).unit()
+    let n = wall_count(c)
+    let a = bloodshot.opera_kit.FleetParams { turn, turn_to: heading, ..wall_concord(lens.eye, n) }
+    let b = bloodshot.opera_kit.FleetParams { turn, turn_to: heading, ..wall_reach(lens.eye, n) }
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, bloodshot.opera_kit.Fleet { has_flagship: false, ..k.concord }, a)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, k.reach, b)
+    // One great ship does not turn.
+    bloodshot.opera_kit.draw_capital_ship(mut s, c.t, k.concord.flagship, bloodshot.opera_kit.ShipParams { place: bow_to(A45_VERDICT, v(1.0, 0.0, 0.05), v(0.0, 1.0, 0.0), 1.0), engine: 0.15 })
+    // Freighters and refuge ships rise from behind the station to join them.
+    let rise = span(a45_out(c), c.len, c.t)
+    for i in 0u64..7u64 {
+        let from = v(20.0 + 9.0 * bloodshot.opera_kit.sgn(61u64, i, 0u64), -60.0 - 5.0 * i.to_f32(), 150.0 + 16.0 * bloodshot.opera_kit.sgn(61u64, i, 1u64))
+        let at = from.add(v(-6.0, 58.0 + 3.0 * i.to_f32(), -60.0).mul(glide(span(0.08 * i.to_f32(), 0.5 + 0.08 * i.to_f32(), rise))))
+        bloodshot.opera_kit.draw_heron(mut s, c.t, k.ships, bloodshot.opera_kit.HeronParams { place: nose_to(at, at.add(heading), v(0.0, 1.0, 0.0), 0.42), hero: 0.0 })
+    }
+    if inside {
+        bloodshot.opera_kit.draw_bridge(mut s, c.t, k.rooms, bloodshot.opera_kit.BridgeParams { place: a45_bridge_place(), dress: 1u32, blue_light: 1.0, figures: [
+            bloodshot.opera_kit.Figure { x: -1.5, z: -1.6, pose: 4u32, turn: -0.2 }, bloodshot.opera_kit.Figure { x: 0.9, z: -1.9, pose: 0u32 }
+            bloodshot.opera_kit.Figure { x: 2.1, z: -1.1, pose: 4u32, turn: 0.3 }, bloodshot.opera_kit.Figure {}
+        ] })
+        road_on_glass(k, c, mut s)
+        // A low warm glow from the consoles, so the three of them read against the dark glass.
+        s.point_light(k.card, bloodshot.PointLight3D { position: a45_bridge_place().point(v(0.0, 0.7, -2.7)), intensity: v(1.0, 0.62, 0.30).mul(0.0006), softening2: 0.00002, radius: 0.004 })
+    }
+    look(0.0, 1.0)
+}

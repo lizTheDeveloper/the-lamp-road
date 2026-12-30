@@ -1,0 +1,185 @@
+/// Score, Act III — The Voice in the Dark. The first warm colour, a swell from below hearing, then
+/// almost nothing: Moth's pulse, the rhyme come back wrong, and the two scored silences. In the
+/// naming the rhyme finds its harmony. Rook's march returns colder, with a clock in it.
+namespace bloodshot.opera
+
+pub fn cue_act3(c: ScoreCue) -> Vec<f32> {
+    if c.id.starts_with("a3s1") { return a3s1_nebula(c) }
+    if c.id.starts_with("a3s2") { return a3s2_the_dark_passes(c) }
+    if c.id.starts_with("a3s3") { return a3s3_first_words(c) }
+    if c.id.starts_with("a3s4") { return a3s4_naming(c) }
+    a3s5_rook_knew(c)
+}
+
+/// Warm and suspended. The first hopeful colour in the score.
+priv fn a3s1_nebula(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 5.5
+    d.hall_gain = 0.6
+    let led = c.at("IDRIS", 0, 0.9)
+    // Two chords that never quite settle: D major with its ninth, and G over the same D.
+    let a: [f32; 5] = [50.0, 57.0, 61.0, 64.0, 66.0]
+    let b: [f32; 5] = [50.0, 55.0, 59.0, 62.0, 66.0]
+    let step: f64 = 9.0
+    let t: f64 = 0.4
+    let k: u64 = 0
+    d.note(SUB, Note { t: 0.4, dur: c.len, midi: 26.0, db: -25.0, att: 4.0, rel: 5.0 })
+    while t < c.len - 2.0 {
+        for v in 0u64..5u64 {
+            let midi = if (k & 1) == 0 { a[v] } else { b[v] }
+            d.note(if v < 2 { HUM } else { CHOIR }, Note { t, dur: step + 2.0, midi, db: -27.0, att: 3.5, rel: 4.0, arc: 0.8, bright: 0.25, bloom: 0.3, pan: if (v & 1) == 0 { -0.3 } else { 0.3 } })
+        }
+        d.note(STRINGS, Note { t: t + 1.0, dur: step, midi: if (k & 1) == 0 { 78.0 } else { 81.0 }, db: -30.0, att: 3.0, rel: 4.0, arc: 0.9, bright: 0.1, vib: 5.0 })
+        t += step
+        k += 1
+    }
+    // Newborn stars: a slow glass arpeggio, never on a grid.
+    let stars: [f32; 6] = [74.0, 78.0, 81.0, 88.0, 85.0, 81.0]
+    t = 2.0
+    k = 0
+    while t < led {
+        d.glass(GlassNote { t, midi: stars[k % 6], db: -29.0, pan: (score_rand(c.seed + k) * 1.2 - 0.6).to_f32(), attack_ms: 20.0, decay: 1.8, tone: 0.3, send: 0.8 })
+        t += 1.1 + score_rand(c.seed + k + 99) * 0.9
+        k += 1
+    }
+    // "Then it can be led.": the head of the theme, rising.
+    d.theme(STRINGS, led + 0.2, std.num.max<f64>(0.7, (c.len - led) / 4.5), 1, 4, 62.0, false, Note { db: -22.0, att: 0.4, rel: 2.5, vib: 7.0, bloom: 0.5 })
+    d.finish()
+}
+
+/// A swell from below hearing, slow as breathing.
+priv fn a3s2_the_dark_passes(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 5.0
+    let first = c.first()
+    let breath: f64 = 6.4
+    let t: f64 = 0.3
+    let k: u64 = 0
+    while t < c.len - 1.0 {
+        // Each breath is deeper than the last until the narrator speaks; then it only breathes.
+        let grow = std.num.min<f64>(1.0, (t + breath * 0.5) / first)
+        let db: f32 = if t + breath * 0.5 < first { -29.0 + (13.0 * grow).to_f32() } else { -24.0 }
+        d.note(SUB, Note { t, dur: breath, midi: 26.0, db: db + 3.0, att: 3.0, rel: 3.0, arc: 1.0, bright: 0.0, bloom: 0.8 })
+        d.note(SUB, Note { t, dur: breath, midi: 38.0, db: db - 1.0, att: 3.0, rel: 3.0, arc: 1.0, bloom: 0.6 })
+        d.air(t, breath + 1.0, 0.5, 60.0, 380.0, db - 9.0)
+        if k >= 1 {
+            d.note(STRINGS, Note { t, dur: breath, midi: 38.0, db: db - 4.0, att: 3.0, rel: 3.0, arc: 1.0, bright: 0.0, bloom: 0.4, vib: 0.0 })
+            d.note(STRINGS, Note { t, dur: breath, midi: 39.0, db: db - 8.0, att: 3.0, rel: 3.0, arc: 1.0, bright: 0.0, bloom: 0.4, vib: 0.0 })
+            d.note(STRINGS, Note { t, dur: breath, midi: 33.0, db: db - 5.0, att: 3.0, rel: 3.0, arc: 1.0, bright: 0.0, vib: 0.0 })
+        }
+        if k >= 2 && t + breath * 0.5 < first { d.note(HUM, Note { t, dur: breath, midi: 44.0, db: db - 6.0, att: 3.0, rel: 3.0, arc: 1.0 }) }
+        t += breath * 0.92
+        k += 1
+    }
+    // "That is the whole of the monster.": nothing frightening left, only an open fifth.
+    let whole = c.last() - 3.0
+    d.note(HUM, Note { t: whole, dur: c.len - whole, midi: 50.0, db: -27.0, att: 2.5, rel: 4.0 })
+    d.note(HUM, Note { t: whole, dur: c.len - whole, midi: 57.0, db: -29.0, att: 2.5, rel: 4.0 })
+    d.finish()
+}
+
+/// Almost none: a pulse as slow as a resting heart. When the voice speaks, the rhyme tune enters in
+/// the wrong key. After "Are you there?" there is nothing at all.
+priv fn a3s3_first_words(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 4.5
+    let there = c.at("MOTH", 3, 0.82)
+    let rhyme_line = c.nth("MOTH", 2)
+    let said = c.end_of("MOTH", 2, 0.75)
+    // The pulse runs to the end of Moth's rhyme, slows through the first silence, and stops.
+    let t: f64 = 1.0
+    let period: f64 = 1.25
+    while t < there - 0.9 {
+        d.pulse(t, if t > said { -29.0 } else { -26.0 })
+        if t > said { period += 0.16 }
+        t += period
+    }
+    // Tam's tune, a half step out, slow, with a shadow under every note.
+    let wrong = MusicBox { eighth: 0.5, tonic: 75.0, db: -25.0, mode: 2u8, tone: 0.25 }
+    let _ = d.rhyme(c.at("MOTH", 0, 0.2) + 0.1, 0, wrong)
+    let _ = d.rhyme(c.at("MOTH", 1, 0.3) + 0.1, 1, wrong)
+    // When Moth says the rhyme itself the tune follows it line by line, nearer the key but still dark.
+    if rhyme_line is .Some(i) {
+        let starts = c.sentences(i)
+        let near = MusicBox { eighth: 0.42, tonic: 74.0, db: -25.0, mode: 2u8, tone: 0.3 }
+        for p in 0..std.num.min<u64>(4, starts.len()) { let _ = d.rhyme(starts[p], p, near) }
+    }
+    // "Weapons are hot."
+    let hot = c.at("WREN", 3, 0.6)
+    let call = c.end_of("IDRIS", 1, 0.7)
+    d.note(STRINGS, Note { t: hot, dur: call - hot, midi: 38.0, db: -27.0, att: 1.5, rel: 0.8, trem: 0.6, bright: 0.2, vib: 0.0 })
+    d.note(STRINGS, Note { t: hot, dur: call - hot, midi: 44.0, db: -30.0, att: 1.5, rel: 0.8, trem: 0.6, bright: 0.2, vib: 0.0 })
+    let stem = d.finish()
+    // Nothing may ring into the silence after "Are you there?".
+    stem_ramp(mut stem, there - 0.8, there - 0.1, 1.0, 0.0)
+    // "Yes. I'm here.": the first warm note in the scene, a major third.
+    let here = c.at("WREN", 4, 0.95)
+    let e = Desk.new(c.len, c.seed + 1)
+    e.hall_s = 4.5
+    e.note(STRINGS, Note { t: here + 0.6, dur: c.len - here + 2.0, midi: 50.0, db: -27.0, att: 2.5, rel: 4.0, bright: 0.1, vib: 5.0 })
+    e.note(STRINGS, Note { t: here + 1.4, dur: c.len - here + 1.2, midi: 66.0, db: -27.0, att: 2.5, rel: 4.0, bright: 0.1, vib: 6.0 })
+    stem_add(mut stem, e.finish())
+    move stem
+}
+
+/// One round of the rhyme with its harmony: the box, a plucked bass, a soft chord a phrase.
+priv fn naming_round(mut d: Desk, t: f64, b: MusicBox, sad: bool, db: f32) -> f64 {
+    let roots: [f32; 4] = if sad { [47.0, 42.0, 43.0, 45.0] } else { [50.0, 45.0, 43.0, 45.0] }
+    let minor: [bool; 4] = if sad { [true, true, false, false] } else { [false, false, false, false] }
+    let at = t
+    for p in 0u64..4u64 {
+        let _ = d.rhyme(at, p, b)
+        let bar = 6.0 * b.eighth
+        // Oom, pah: the root, then the fifth, short and plucked.
+        d.note(STRINGS, Note { t: at, dur: 0.1, midi: roots[p] - 12.0, db: db - 1.0, att: 0.008, rel: 0.4, bright: 0.2, vib: 0.0, send: 0.3 })
+        d.note(STRINGS, Note { t: at + 3.0 * b.eighth, dur: 0.1, midi: roots[p] - 5.0, db: db - 4.0, att: 0.008, rel: 0.35, bright: 0.2, vib: 0.0, send: 0.3 })
+        d.chord(HUM, roots[p], minor[p], Note { t: at, dur: bar, db: db - 7.0, att: 0.5, rel: 1.0 })
+        // A little funny: one low woodwind "bup" answering the third phrase.
+        if p == 2 { d.note(FLUTE, Note { t: at + 5.0 * b.eighth, dur: 0.12, midi: 59.0, db: db - 3.0, att: 0.01, rel: 0.12, bright: 0.7, vib: 0.0 }) }
+        at += bar
+    }
+    at
+}
+
+/// The rhyme tune finds its harmony. Gentle, a little funny.
+priv fn a3s4_naming(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.2
+    let b = MusicBox { eighth: 0.3, db: -23.0 }
+    let hungry = c.at("MOTH", 5, 0.72)
+    let named = c.at("MOTH", 7, 0.94)
+    let round = 30.0 * b.eighth
+    let t = c.end_of("NARRATOR", 0, 0.08) - 1.0
+    while t + round * 0.8 < named {
+        // "I did not know. I was hungry.": that round goes to the relative minor.
+        let sad = t <= hungry && hungry < t + round
+        t = naming_round(mut d, t, b, sad, -25.0) + 6.0 * b.eighth
+    }
+    // "Moth. I am Moth.": the last phrase hangs on the second, over the dominant, held.
+    d.chord(STRINGS, 45.0, false, Note { t: named, dur: c.len - named + 1.0, db: -25.0, att: 1.5, rel: 3.5, arc: 0.5, bright: 0.15 })
+    d.note(STRINGS, Note { t: named + 0.5, dur: c.len - named, midi: 76.0, db: -26.0, att: 1.5, rel: 3.5, vib: 6.0, bright: 0.1 })
+    d.glass(GlassNote { t: c.len - 1.6, midi: 88.0, db: -27.0, decay: 2.0, tone: 0.4, send: 0.7 })
+    d.finish()
+}
+
+/// The march, colder, with something ticking in it.
+priv fn a3s5_rook_knew(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 3.0
+    let spike = c.at("ROOK", 1, 0.5)
+    let arrive = c.at("NARRATOR", 1, 0.92)
+    d.march(0.6, arrive, March { beat: 0.92, db: -23.0, cold: true, tick: true, drums: false })
+    // "Then I fire the Spike": the tritone under everything.
+    d.note(HUM, Note { t: spike, dur: arrive - spike, midi: 38.0, db: -28.0, att: 4.0, rel: 1.5 })
+    d.note(HUM, Note { t: spike + 3.0, dur: arrive - spike - 3.0, midi: 44.0, db: -29.0, att: 5.0, rel: 1.5 })
+    // The Reach fleet arrives: the drums come up from nothing and stop on the dominant.
+    let n: u64 = 14
+    for k in 0..n {
+        let u = k.to_f64() / n.to_f64()
+        d.drum(arrive + (c.len - arrive - 0.3) * (1.0 - (1.0 - u) * (1.0 - u)), 42.0, 0.5, -27.0 + (11.0 * u).to_f32())
+    }
+    d.brass(arrive, c.len - arrive - 0.4, c.len - arrive + 1.5, 45.0, -20.0, 7.0)
+    d.note(STRINGS, Note { t: arrive, dur: c.len - arrive, midi: 57.0, db: -22.0, att: (c.len - arrive).to_f32(), rel: 1.5, bright: 0.6, trem: 0.5, vib: 0.0 })
+    d.note(STRINGS, Note { t: arrive, dur: c.len - arrive, midi: 64.0, db: -23.0, att: (c.len - arrive).to_f32(), rel: 1.5, bright: 0.6, trem: 0.5, vib: 0.0 })
+    d.finish()
+}

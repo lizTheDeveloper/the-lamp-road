@@ -1,0 +1,346 @@
+/// Opera kit · interiors, in metres: a bridge with silhouetted figures against a great window
+/// (dressed two ways: the warship *Verdict* and the survey ship *Candle*) and a small cabin
+/// with one warm lamp, a round window and the flight recorder on the wall.
+/// The windows are open holes: whatever the caller draws outside (sky, star, fleet, the
+/// Furnace) is what lights the room, so the figures read as silhouettes by construction.
+namespace bloodshot.opera_kit
+
+@derive(Copy)
+pub struct Interiors {
+    /// Bridge shell for each dressing: 0 Verdict (wide, angular, cold), 1 Candle (small, warm).
+    pub bridge: [bloodshot.MeshId; 2]
+    /// Console light strips for each dressing (emissive).
+    pub bridge_lights: [bloodshot.MeshId; 2]
+    /// The cabin shell and its recorder body.
+    pub cabin: bloodshot.MeshId
+    pub recorder: bloodshot.MeshId
+    /// Figures by pose: 0 standing tall · 1 stooped over a cane · 2 hand half raised to the glass ·
+    /// 3 sitting · 4 standing at ease (narrower stance).
+    pub figures: [bloodshot.MeshId; 5]
+    pub ball: bloodshot.MeshId
+    pub card: bloodshot.MeshId
+}
+
+priv fn bx(mut m: bloodshot.Mesh3D, c: bloodshot.V3, size: bloodshot.V3) {
+    let h = size.mul(0.5)
+    m.push_box(c.sub(h), c.add(h), 1.0)
+}
+
+priv fn limb(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32) {
+    m.push_tube(a, b, bloodshot.TubeOptions { r0, r1, segments: 18u64, cap: true })
+}
+
+/// A person about 1.75 m tall standing at the origin, facing -Z (toward the window).
+priv fn figure_mesh(pose: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let ball = uv_sphere(24u64, 12u64, false)
+    let stoop: f32 = if pose == 1u64 { 0.42 } else { 0.04 }
+    let sit = pose == 3u64
+    let hip_y: f32 = if sit { 0.50 } else if pose == 1u64 { 0.90 } else { 0.96 }
+    let hip = v(0.0, hip_y, 0.0)
+    // Spine leans forward by `stoop`.
+    let up = v(0.0, std.f32.cos(stoop), -std.f32.sin(stoop))
+    let chest = hip.add(up.mul(0.50))
+    let neck = hip.add(up.mul(0.62))
+    let head = neck.add(up.mul(0.15)).add(v(0.0, 0.0, if pose == 1u64 { -0.03 } else { 0.0 }))
+    let stance: f32 = if pose == 4u64 { 0.08 } else { 0.12 }
+    for side in 0u64..2u64 {
+        let sx: f32 = if side == 0u64 { -1.0 } else { 1.0 }
+        let h = hip.add(v(sx * 0.10, 0.0, 0.0))
+        if sit {
+            let knee = h.add(v(sx * 0.03, 0.0, -0.45))
+            limb(mut m, h, knee, 0.085, 0.07)
+            limb(mut m, knee, v(knee.x, 0.06, knee.z - 0.05), 0.065, 0.05)
+            bx(mut m, v(knee.x, 0.035, knee.z - 0.12), v(0.10, 0.07, 0.26))
+        } else {
+            let knee = v(sx * stance, hip_y * 0.52, if pose == 1u64 { -0.05 } else { 0.0 })
+            limb(mut m, h, knee, 0.085, 0.068)
+            limb(mut m, knee, v(sx * stance, 0.06, 0.02), 0.065, 0.05)
+            bx(mut m, v(sx * stance, 0.035, -0.04), v(0.10, 0.07, 0.26))
+        }
+        // Arms.
+        let sh = chest.add(v(sx * 0.20, 0.06, 0.0))
+        if pose == 2u64 && side == 1u64 {
+            let elbow = sh.add(v(0.05, -0.20, -0.16))
+            let hand = elbow.add(v(-0.02, 0.24, -0.24))
+            limb(mut m, sh, elbow, 0.052, 0.045)
+            limb(mut m, elbow, hand, 0.044, 0.036)
+            bx(mut m, hand.add(v(0.0, 0.07, -0.01)), v(0.085, 0.16, 0.03))
+        } else if pose == 1u64 && side == 1u64 {
+            // Hand forward on the cane.
+            let elbow = sh.add(v(0.04, -0.24, -0.10))
+            let hand = v(sh.x + 0.06, 0.86, sh.z - 0.34)
+            limb(mut m, sh, elbow, 0.052, 0.045)
+            limb(mut m, elbow, hand, 0.044, 0.036)
+            limb(mut m, hand.add(v(0.0, 0.03, 0.0)), v(hand.x, 0.0, hand.z - 0.04), 0.013, 0.013)
+            limb(mut m, hand.add(v(-0.06, 0.03, 0.0)), hand.add(v(0.06, 0.03, 0.0)), 0.016, 0.016)
+        } else if sit {
+            let elbow = sh.add(v(sx * 0.03, -0.26, -0.05))
+            limb(mut m, sh, elbow, 0.052, 0.045)
+            limb(mut m, elbow, elbow.add(v(-sx * 0.05, -0.05, -0.26)), 0.044, 0.036)
+        } else {
+            let elbow = sh.add(v(sx * 0.03, -0.28, 0.02 - 0.3 * stoop))
+            limb(mut m, sh, elbow, 0.052, 0.045)
+            limb(mut m, elbow, elbow.add(v(-sx * 0.01, -0.26, -0.04)), 0.044, 0.036)
+        }
+    }
+    // Torso: hips to shoulders, wider at the top; a long coat for the tall one.
+    limb(mut m, hip.add(v(0.0, -0.04, 0.0)), chest.add(up.mul(0.04)), 0.150, 0.185)
+    limb(mut m, chest.add(up.mul(0.03)), neck, 0.185, 0.07)
+    if pose == 0u64 { limb(mut m, hip.add(v(0.0, 0.05, 0.0)), v(0.0, 0.42, 0.02), 0.16, 0.20) }
+    limb(mut m, neck.add(up.mul(-0.02)), neck.add(up.mul(0.07)), 0.05, 0.05)
+    limb(mut m, chest.add(v(-0.19, 0.07, 0.0)), chest.add(v(0.19, 0.07, 0.0)), 0.065, 0.065)
+    m.push_mesh(ball, bloodshot.Transform3D.at(head).scaled(0.088, 0.110, 0.098))
+    m
+}
+
+/// Bridge shell. The window wall is at -Z; the room runs back to +Z. Floor at y = 0.
+priv fn bridge_mesh(dress: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let w: f32 = if dress == 0u64 { 16.0 } else { 7.0 }
+    let h: f32 = if dress == 0u64 { 6.0 } else { 3.0 }
+    let d: f32 = if dress == 0u64 { 12.0 } else { 6.0 }
+    let zw: f32 = -d * 0.5
+    bx(mut m, v(0.0, -0.1, 0.0), v(w + 0.4, 0.2, d))
+    bx(mut m, v(0.0, h + 0.1, 0.0), v(w + 0.4, 0.2, d))
+    bx(mut m, v(-w * 0.5 - 0.1, h * 0.5, 0.0), v(0.2, h, d))
+    bx(mut m, v(w * 0.5 + 0.1, h * 0.5, 0.0), v(0.2, h, d))
+    bx(mut m, v(0.0, h * 0.5, d * 0.5 + 0.1), v(w + 0.4, h + 0.4, 0.2))
+    // Window wall: sill, header and mullions around one great opening.
+    let sill: f32 = if dress == 0u64 { 0.55 } else { 0.75 }
+    let head: f32 = if dress == 0u64 { 0.5 } else { 0.35 }
+    bx(mut m, v(0.0, sill * 0.5, zw), v(w + 0.4, sill, 0.35))
+    bx(mut m, v(0.0, h - head * 0.5, zw), v(w + 0.4, head, 0.35))
+    let bays: u64 = if dress == 0u64 { 7u64 } else { 3u64 }
+    for i in 0u64..(bays + 1u64) {
+        let x = -w * 0.5 + w * i.to_f32() / bays.to_f32()
+        let lean: f32 = if dress == 0u64 { 0.9 * (x / w) } else { 0.0 }
+        m.push_strut(v(x - lean, sill, zw), v(x + lean, h - head, zw), if dress == 0u64 { 0.07 } else { 0.05 }, 0.14)
+    }
+    if dress == 0u64 {
+        // One transom two thirds up, and a raised command dais with a rail.
+        bx(mut m, v(0.0, sill + (h - sill - head) * 0.68, zw), v(w, 0.10, 0.20))
+        bx(mut m, v(0.0, 0.15, zw + 3.4), v(6.0, 0.30, 3.0))
+        bx(mut m, v(0.0, 1.25, zw + 1.95), v(6.0, 0.06, 0.08))
+        for i in 0u64..7u64 { bx(mut m, v(-3.0 + i.to_f32(), 0.78, zw + 1.95), v(0.05, 0.95, 0.05)) }
+        // Sunken crew pits with consoles either side.
+        for side in 0u64..2u64 {
+            let sx: f32 = if side == 0u64 { -1.0 } else { 1.0 }
+            for k in 0u64..3u64 {
+                let z = zw + 2.2 + 2.4 * k.to_f32()
+                bx(mut m, v(sx * 5.6, 0.50, z), v(2.6, 1.0, 0.9))
+                bx(mut m, v(sx * 5.6, 1.10, z - 0.25), v(2.4, 0.5, 0.12))
+                bx(mut m, v(sx * 5.6, 0.45, z + 1.0), v(0.6, 0.9, 0.6))
+            }
+        }
+        // Ceiling ribs.
+        for k in 0u64..6u64 { bx(mut m, v(0.0, h - 0.15, zw + 1.0 + 2.0 * k.to_f32()), v(w, 0.3, 0.25)) }
+    } else {
+        // One curved console under the window and two seats.
+        for i in 0u64..7u64 {
+            let a = -0.9 + 0.3 * i.to_f32()
+            m.push_box_xform(v(0.80, 0.95, 0.55), bloodshot.Transform3D.at(v(2.9 * std.f32.sin(a), 0.475, zw + 3.6 - 2.9 * std.f32.cos(a) + 0.5)).rotated_about(v(0.0, 1.0, 0.0), -a), 1.0)
+        }
+        for side in 0u64..2u64 {
+            let sx: f32 = if side == 0u64 { -1.0 } else { 1.0 }
+            bx(mut m, v(sx * 1.3, 0.25, zw + 2.6), v(0.55, 0.5, 0.55))
+            bx(mut m, v(sx * 1.3, 0.80, zw + 2.9), v(0.55, 0.9, 0.10))
+        }
+        for k in 0u64..4u64 { bx(mut m, v(0.0, h - 0.10, zw + 0.8 + 1.5 * k.to_f32()), v(w, 0.2, 0.18)) }
+    }
+    m
+}
+
+priv fn bridge_lights_mesh(dress: u64, seed: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let d: f32 = if dress == 0u64 { 12.0 } else { 6.0 }
+    let zw: f32 = -d * 0.5
+    if dress == 0u64 {
+        for side in 0u64..2u64 {
+            let sx: f32 = if side == 0u64 { -1.0 } else { 1.0 }
+            for k in 0u64..3u64 {
+                let z = zw + 2.2 + 2.4 * k.to_f32()
+                for j in 0u64..9u64 {
+                    if rnd(seed, side * 64u64 + k * 16u64 + j, 0u64) < 0.7 {
+                        let wd = 0.10 + 0.12 * rnd(seed, side * 64u64 + k * 16u64 + j, 1u64)
+                        bx(mut m, v(sx * 5.6 - 1.05 + 0.26 * j.to_f32(), 1.12 + 0.12 * sgn(seed, j + k, 2u64), z - 0.18), v(wd, 0.035, 0.02))
+                    }
+                }
+            }
+        }
+        // A thin line of floor lights up the dais.
+        for i in 0u64..10u64 { bx(mut m, v(-2.7 + 0.6 * i.to_f32(), 0.305, zw + 4.85), v(0.25, 0.012, 0.03)) }
+    } else {
+        for i in 0u64..7u64 {
+            let a = -0.9 + 0.3 * i.to_f32()
+            for j in 0u64..3u64 {
+                if rnd(seed, i * 8u64 + j, 0u64) < 0.75 {
+                    m.push_box_xform(v(0.16 + 0.2 * rnd(seed, i * 8u64 + j, 1u64), 0.03, 0.02),
+                        bloodshot.Transform3D.at(v(2.62 * std.f32.sin(a), 0.80 - 0.12 * j.to_f32(), zw + 3.6 - 2.62 * std.f32.cos(a) + 0.5)).rotated_about(v(0.0, 1.0, 0.0), -a), 1.0)
+                }
+            }
+        }
+    }
+    m
+}
+
+/// The cabin: 3.2 m wide, 2.4 m high, 3.4 m deep; a round window in the -Z wall, a doorway
+/// in the +X wall near the back, a bunk, a small table.
+priv fn cabin_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let w: f32 = 3.2
+    let h: f32 = 2.4
+    let d: f32 = 3.4
+    let zw: f32 = -d * 0.5
+    bx(mut m, v(0.0, -0.1, 0.0), v(w + 0.4, 0.2, d + 0.4))
+    bx(mut m, v(0.0, h + 0.1, 0.0), v(w + 0.4, 0.2, d + 0.4))
+    bx(mut m, v(-w * 0.5 - 0.1, h * 0.5, 0.0), v(0.2, h, d + 0.4))
+    bx(mut m, v(0.0, h * 0.5, d * 0.5 + 0.1), v(w + 0.4, h, 0.2))
+    // +X wall with a doorway (0.9 m wide, 2.0 m high) centred at z = +0.7.
+    bx(mut m, v(w * 0.5 + 0.1, h * 0.5, -0.725), v(0.2, h, 1.95))
+    bx(mut m, v(w * 0.5 + 0.1, h * 0.5, 1.45), v(0.2, h, 0.6))
+    bx(mut m, v(w * 0.5 + 0.1, 2.2, 0.7), v(0.2, 0.4, 0.9))
+    // A stub of corridor beyond the doorway, so the door opens on to the ship and not the sky.
+    bx(mut m, v(2.6, -0.1, 0.7), v(1.8, 0.2, 1.6))
+    bx(mut m, v(2.6, h + 0.1, 0.7), v(1.8, 0.2, 1.6))
+    bx(mut m, v(3.5, h * 0.5, 0.7), v(0.2, h, 1.6))
+    bx(mut m, v(2.6, h * 0.5, -0.1), v(1.8, h, 0.2))
+    bx(mut m, v(2.6, h * 0.5, 1.5), v(1.8, h, 0.2))
+    // Window wall: a round opening of radius 0.42 at eye height, built as a fan of wedges.
+    let cy: f32 = 1.45
+    let r: f32 = 0.42
+    let segs = 28u64
+    for i in 0u64..segs {
+        let a0 = TAU * i.to_f32() / segs.to_f32()
+        let a1 = TAU * (i + 1u64).to_f32() / segs.to_f32()
+        // From the circle out to a square of half-size 2.6 (overlaps the walls; that is fine).
+        let p0 = v(r * std.f32.cos(a0), cy + r * std.f32.sin(a0), zw)
+        let p1 = v(r * std.f32.cos(a1), cy + r * std.f32.sin(a1), zw)
+        let q0 = v(2.6 * std.f32.cos(a0), cy + 2.6 * std.f32.sin(a0), zw)
+        let q1 = v(2.6 * std.f32.cos(a1), cy + 2.6 * std.f32.sin(a1), zw)
+        m.push_quad([p0, p1, q1, q0], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        m.push_quad([p1, p0, q0, q1], bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        // A rim so the porthole has depth.
+        m.push_tube(p0.add(v(0.0, 0.0, 0.04)), p1.add(v(0.0, 0.0, 0.04)), bloodshot.TubeOptions { r0: 0.05, r1: 0.05, segments: 10u64, cap: true })
+    }
+    // Bunk along the -X wall, a table under the window, a stool.
+    bx(mut m, v(-1.15, 0.38, 0.5), v(0.9, 0.16, 2.0))
+    bx(mut m, v(-1.15, 0.18, 0.5), v(0.9, 0.36, 2.0))
+    bx(mut m, v(0.25, 0.72, zw + 0.35), v(1.1, 0.05, 0.6))
+    bx(mut m, v(0.25, 0.35, zw + 0.12), v(1.0, 0.7, 0.06))
+    limb(mut m, v(0.35, 0.0, -0.55), v(0.35, 0.44, -0.55), 0.03, 0.03)
+    limb(mut m, v(0.35, 0.44, -0.55), v(0.35, 0.50, -0.55), 0.17, 0.17)
+    // The recorder's socket: a plate on the back wall beside the window... on the window wall, right.
+    bx(mut m, v(1.05, 1.35, zw + 0.03), v(0.42, 0.30, 0.05))
+    m
+}
+
+/// The recorder: a scorched box the size of a loaf of bread, seated in its socket.
+priv fn recorder_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.15, -0.085, 0.0), v(0.15, 0.085, 0.11), 0.012, 3u64)
+    bx(mut m, v(-0.09, 0.0, 0.112), v(0.10, 0.11, 0.006))
+    m
+}
+
+/// Build the interiors once.
+pub fn build_interiors(mut g: bloodshot.Geometry3D, seed: u64) -> Interiors {
+    Interiors {
+        bridge: [g.add(bridge_mesh(0u64)), g.add(bridge_mesh(1u64))]
+        bridge_lights: [g.add(bridge_lights_mesh(0u64, seed)), g.add(bridge_lights_mesh(1u64, seed + 1u64))]
+        cabin: g.add(cabin_mesh())
+        recorder: g.add(recorder_mesh())
+        figures: [g.add(figure_mesh(0u64)), g.add(figure_mesh(1u64)), g.add(figure_mesh(2u64)), g.add(figure_mesh(3u64)), g.add(figure_mesh(4u64))]
+        ball: g.add(uv_sphere(24u64, 12u64, false))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+}
+
+/// One person on the bridge: where (x, z on the floor), which pose, and which way they face
+/// (radians about Y; 0 = toward the window). `pose` > 4 means nobody.
+@derive(Copy)
+pub struct Figure {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub pose: u32 = 9u32
+    pub turn: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct BridgeParams {
+    /// Where the bridge sits: origin on the floor at the room's centre, window toward local -Z.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// 0 = *Verdict* (16 x 6 x 12 m, cold lights), 1 = *Candle* (7 x 3 x 6 m, warm lights).
+    pub dress: u32 = 0u32
+    /// Up to four people. Positions are in the room's own metres.
+    pub figures: [Figure; 4] = [Figure {}, Figure {}, Figure {}, Figure {}]
+    /// Console light level, 0..1.
+    pub consoles: f32 = 1.0
+    /// A small steady blue light (Pell) at this height above the console on the *Candle*; 0 = none.
+    pub blue_light: f32 = 0.0
+}
+
+/// A bridge with figures against the window. 2 + figures (+1) instances. Draw the view outside
+/// yourself; it lights the room through the open window.
+pub fn draw_bridge(mut s: bloodshot.Scene3D, t: f32, n: Interiors, o: BridgeParams) {
+    let _ = t
+    let dress = if o.dress == 0u32 { 0u64 } else { 1u64 }
+    let hull = bloodshot.Material3D { albedo: if dress == 0u64 { v(0.10, 0.11, 0.13) } else { v(0.15, 0.13, 0.11) }, roughness: 0.38, metallic: 0.5 }
+    s.instance(n.bridge[dress], o.place, hull)
+    let tint = if dress == 0u64 { v(0.25, 0.55, 1.0) } else { v(1.0, 0.55, 0.18) }
+    s.instance(n.bridge_lights[dress], o.place, glow(tint.mul(3.2 * o.consoles)))
+    let cloth = bloodshot.Material3D { albedo: v(0.02, 0.02, 0.022), roughness: 0.8 }
+    for i in 0u64..4u64 {
+        let f = o.figures[i]
+        if f.pose <= 4u32 {
+            let local = bloodshot.Transform3D.at(v(f.x, if dress == 0u64 && f.x.abs() < 3.0 && f.z < -1.1 && f.z > -4.1 { 0.30 } else { 0.0 }, f.z)).rotated_about(v(0.0, 1.0, 0.0), f.turn)
+            s.instance(n.figures[f.pose.to_u64()], o.place.compose(local), cloth.clone())
+        }
+    }
+    if o.blue_light > 0.0 && dress == 1u64 {
+        s.instance(n.ball, o.place.compose(bloodshot.Transform3D.at(v(0.9, 1.12, -2.25)).scaled(0.035, 0.035, 0.035)), glow(v(0.5, 1.6, 6.0).mul(o.blue_light)))
+    }
+}
+
+@derive(Copy)
+pub struct CabinParams {
+    /// Origin on the floor at the cabin's centre, round window toward local -Z.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// The one warm lamp, 0..1.
+    pub lamp: f32 = 1.0
+    /// The recorder's amber light, 0..1 (swell it slowly, about once every two seconds).
+    pub recorder: f32 = 0.5
+    /// False leaves the socket empty (the last scene).
+    pub recorder_present: bool = true
+    /// Wren sitting on the stool by the table, Idris standing in the doorway.
+    pub people: bool = true
+}
+
+/// The slow swell of the recorder's light: a smooth 0..1 pulse with a two-second period.
+pub fn recorder_pulse(t: f32) -> f32 {
+    let x = 0.5 - 0.5 * std.f32.cos(PI * t)
+    x * x
+}
+
+/// The cabin: one lamp, a round window, two people, the recorder listening. Up to 6 instances
+/// and one point light.
+pub fn draw_cabin(mut s: bloodshot.Scene3D, t: f32, n: Interiors, o: CabinParams) {
+    let _ = t
+    s.instance(n.cabin, o.place, bloodshot.Material3D { albedo: v(0.16, 0.14, 0.12), roughness: 0.6
+        weather: bloodshot.Weathering { ao_strength: 0.6, ao_radius: 0.3, mottle: 0.2, scale: 2.0 } })
+    let lamp_at = v(0.25, 1.02, -1.25)
+    let warm = v(1.0, 0.56, 0.22)
+    s.instance(n.ball, o.place.compose(bloodshot.Transform3D.at(lamp_at).scaled(0.045, 0.045, 0.045)), glow(warm.mul(22.0 * o.lamp)))
+    let k = o.place.x.length()
+    s.point_light(n.card, bloodshot.PointLight3D { position: o.place.point(lamp_at), intensity: warm.mul(2.6 * o.lamp * k * k), softening2: 0.004 * k * k, radius: 0.045 * k })
+    if o.recorder_present {
+        let at = bloodshot.Transform3D.at(v(1.05, 1.35, -1.645))
+        s.instance(n.recorder, o.place.compose(at), bloodshot.Material3D { albedo: v(0.05, 0.045, 0.04), roughness: 0.7, metallic: 0.8 })
+        s.instance(n.ball, o.place.compose(bloodshot.Transform3D.at(v(1.14, 1.35, -1.525)).scaled(0.014, 0.014, 0.014)), glow(v(9.0, 4.2, 0.6).mul(0.08 + 0.92 * o.recorder)))
+    }
+    if o.people {
+        let cloth = bloodshot.Material3D { albedo: v(0.05, 0.045, 0.045), roughness: 0.8 }
+        s.instance(n.figures[3], o.place.compose(bloodshot.Transform3D.at(v(0.35, 0.0, -0.55)).rotated_about(v(0.0, 1.0, 0.0), 1.9)), cloth.clone())
+        s.instance(n.figures[4], o.place.compose(bloodshot.Transform3D.at(v(1.55, 0.0, 0.7)).rotated_about(v(0.0, 1.0, 0.0), 1.2)), cloth.clone())
+    }
+}

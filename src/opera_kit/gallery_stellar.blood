@@ -1,0 +1,175 @@
+/// Opera kit · gallery shots for the stellar part: the Furnace, the lamp road, small ships, jumps.
+namespace bloodshot.opera_kit
+
+@derive(Copy)
+pub struct StellarSet {
+    priv card: bloodshot.MeshId
+    priv ball: bloodshot.MeshId
+    priv furnace: Furnace
+    priv road: LampRoad
+    priv ships: SmallShips
+    priv jump: Jump
+}
+
+pub fn build_stellar_set(mut g: bloodshot.Geometry3D) -> StellarSet needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    StellarSet {
+        card: g.add(bloodshot.Mesh3D.panel())
+        ball: g.add(uv_sphere(32u64, 16u64, false))
+        furnace: build_furnace(mut g, 1u64)?
+        road: build_lamp_road(mut g, LampRoadSpec {})?
+        ships: build_small_ships(mut g, 3u64)?
+        jump: build_jump(mut g)?
+    }
+}
+
+pub const STELLAR_SHOTS: u64 = 10u64
+pub const STELLAR_NAMES: [str; 10] = ["The Furnace · wide", "The Furnace · tight", "Lamp road · kindling", "Lamp road · the string of pearls", "Lamp road · the run", "The Candle", "The Heron · the window seat", "Wren's scout", "Jump needle", "Jump wave · a fleet arrives"]
+
+pub fn stellar_shot_spikes(i: u64) -> f32 {
+    if i >= 2u64 { 0.03 } else { 0.0 }
+}
+
+priv fn cam(eye: bloodshot.V3, target: bloodshot.V3, focal: f32) -> bloodshot.Camera3D {
+    bloodshot.Camera3D.photograph(eye, target, eye.sub(target).length(), 0.024, focal, 16.0)
+}
+
+priv fn furnace_wide_cam(lt: f32) -> bloodshot.Camera3D {
+    let a = 0.5 + 0.03 * lt
+    let el = 0.10 + 0.012 * lt
+    let d = 30.0 - 0.6 * lt
+    cam(v(d * std.f32.sin(a) * std.f32.cos(el), d * std.f32.sin(el), d * std.f32.cos(a) * std.f32.cos(el)), v(0.0, 0.0, 0.0), 0.040)
+}
+
+priv fn furnace_tight_cam(lt: f32) -> bloodshot.Camera3D {
+    let a = -0.7 + 0.02 * lt
+    let el = 0.22
+    let d = 9.0 + 0.5 * lt
+    cam(v(d * std.f32.sin(a) * std.f32.cos(el), d * std.f32.sin(el), d * std.f32.cos(a) * std.f32.cos(el)), v(0.6, 0.3, 0.0), 0.030)
+}
+
+priv fn road_close_cam(lt: f32) -> bloodshot.Camera3D {
+    let e = bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.4, y1: 0.0, x2: 0.6, y2: 1.0 }, sat(lt / 6.0))
+    cam(v(4.2 + 5.0 * e, 1.6 + 5.0 * e, 5.0 + 9.0 * e), v(0.6, 0.2, -6.0 - 30.0 * e), 0.035)
+}
+
+priv fn road_pearls_cam(lt: f32) -> bloodshot.Camera3D {
+    let u = lt / 6.0
+    cam(v(-760.0 - 80.0 * u, 240.0 + 40.0 * u, -40.0 + 60.0 * u), v(380.0, 120.0, -1750.0), 0.024)
+}
+
+priv fn road_run_cam(set: StellarSet, lt: f32) -> bloodshot.Camera3D {
+    // Travel beside the road at 8.5 units/s: one lamp every 1.65 s.
+    let i = 300.0 + (8.5 * lt) / 14.0
+    let p = lamp_road_point(set.road, i)
+    let ahead = lamp_road_point(set.road, i + 5.0)
+    let side = v(9.0, 2.2, 0.0)
+    cam(p.add(side), ahead.add(v(1.5, 0.0, 0.0)), 0.026)
+}
+
+priv fn candle_cam(lt: f32) -> bloodshot.Camera3D {
+    let a = -0.75 + 0.07 * lt
+    let d = 15.5 - 0.4 * lt
+    cam(v(d * std.f32.sin(a), 2.6 + 0.2 * lt, -d * std.f32.cos(a) * 0.9), v(0.0, 0.2, -0.4), 0.036)
+}
+
+priv fn heron_cam(lt: f32) -> bloodshot.Camera3D {
+    let e = bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.5, y1: 0.0, x2: 0.5, y2: 1.0 }, sat(lt / 6.0))
+    let w = heron_window_point()
+    let eye = vmix(v(26.0, 5.0, -16.0), w.add(v(2.6, 0.12, -0.5)), e)
+    let tgt = vmix(v(0.0, 0.0, -1.0), w, std.num.min<f32>(1.0, e * 1.4))
+    cam(eye, tgt, 0.040)
+}
+
+priv fn scout_cam(lt: f32) -> bloodshot.Camera3D {
+    let a = 0.9 - 0.06 * lt
+    let d = 6.2 - 0.15 * lt
+    cam(v(d * std.f32.sin(a), 1.3, -d * std.f32.cos(a)), v(0.0, 0.05, 0.0), 0.040)
+}
+
+priv fn jump_cam(lt: f32) -> bloodshot.Camera3D {
+    cam(v(22.0 + 0.5 * lt, 5.0, 16.0 - 0.3 * lt), v(-9.0, 2.0, -22.0), 0.030)
+}
+
+priv fn wave_cam(lt: f32) -> bloodshot.Camera3D {
+    cam(v(40.0 + 3.0 * lt, 30.0, 260.0), v(0.0, 0.0, -20.0), 0.030)
+}
+
+priv fn key(set: StellarSet, mut s: bloodshot.Scene3D, dir: bloodshot.V3, e: f32) {
+    s.directional(set.card, dir.unit(), 0.6, v(1.0, 0.96, 0.9).mul(e))
+}
+
+pub fn draw_stellar_shot(set: StellarSet, mut s: bloodshot.Scene3D, i: u64, lt: f32, shutter: f32, sky: Backdrop) {
+    let env = backdrop_env(sky, BackdropParams { strength: 0.8, rotation: 3.4 })
+    if i == 5u64 {
+        let c0 = candle_cam(lt)
+        s.begin_shutter(c0, candle_cam(lt + shutter), kit_trace(env))
+        key(set, mut s, v(0.62, -0.5, 0.55), 4.0)
+        draw_candle(mut s, lt, set.ships, CandleParams {})
+        return
+    }
+    if i == 6u64 {
+        let c0 = heron_cam(lt)
+        s.begin_shutter(c0, heron_cam(lt + shutter), kit_trace(env))
+        key(set, mut s, v(-0.45, -0.72, 0.50), 1.5)
+        draw_heron(mut s, lt, set.ships, HeronParams {})
+        return
+    }
+    if i == 7u64 {
+        let c0 = scout_cam(lt)
+        s.begin_shutter(c0, scout_cam(lt + shutter), kit_trace(env))
+        key(set, mut s, v(-0.6, -0.5, 0.5), 3.5)
+        draw_scout(mut s, lt, set.ships, ScoutParams { halo: 1.0, place: bloodshot.Transform3D.look_at(v(0.0, 0.0, 0.0), v(0.25, 0.06, -1.0), v(0.25, 1.0, 0.0)) })
+        return
+    }
+    if i == 8u64 {
+        let c0 = jump_cam(lt)
+        s.begin_shutter(c0, jump_cam(lt + shutter), kit_trace(env))
+        key(set, mut s, v(-0.5, -0.5, -0.6), 3.0)
+        let ph = (lt - 1.0) / 3.6
+        let place = bloodshot.Transform3D.look_at(v(0.0, 0.0, 0.0), v(-0.35, 0.1, -1.0), v(0.0, 1.0, 0.0))
+        if jump_ship_visible(ph, false) { draw_candle(mut s, lt, set.ships, CandleParams { place, engine: 1.0, halo: 0.0 }) }
+        draw_jump(mut s, lt, set.jump, JumpParams { place, phase: ph, length: 140.0, radius: 1.3 })
+        return
+    }
+    if i == 9u64 {
+        let c0 = wave_cam(lt)
+        s.begin_shutter(c0, wave_cam(lt + shutter), kit_trace(env))
+        draw_jump_wave(mut s, lt, set.jump, JumpWaveParams { time: lt + 0.6, sweep: 4.5, duration: 2.6 })
+        s.instance(set.ball, bloodshot.Transform3D.at(v(0.0, -500.0, 0.0)), glow(v(0.0, 0.0, 0.0)))
+        return
+    }
+    if i == 2u64 {
+        let c0 = road_close_cam(lt)
+        s.begin_shutter(c0, road_close_cam(lt + shutter), kit_trace(env))
+        draw_lamp_road(mut s, lt, set.road, LampRoadParams { eye: c0.eye, lit_count: 0.2 + 1.4 * lt, kindle_width: 2.2, fov_y_deg: 38.0 })
+        return
+    }
+    if i == 3u64 {
+        let c0 = road_pearls_cam(lt)
+        s.begin_shutter(c0, road_pearls_cam(lt + shutter), kit_trace(env))
+        draw_lamp_road(mut s, lt, set.road, LampRoadParams { eye: c0.eye, lit_count: 60.0 + 260.0 * lt, kindle_width: 40.0, gap_index: .Some(104u32), gap_lit: step01(4.4, 5.8, lt), fov_y_deg: 53.0 })
+        return
+    }
+    if i == 4u64 {
+        let c0 = road_run_cam(set, lt)
+        s.begin_shutter(c0, road_run_cam(set, lt + shutter), kit_trace(env))
+        let at = 300.0 + (8.5 * lt) / 14.0
+        draw_lamp_road(mut s, lt, set.road, LampRoadParams { eye: c0.eye, gutter_from: 0.0, gutter_to: at + 2.6, gutter_width: 2.0, fov_y_deg: 50.0 })
+        return
+    }
+    if i == 0u64 {
+        let c0 = furnace_wide_cam(lt)
+        s.begin_shutter(c0, furnace_wide_cam(lt + shutter), kit_trace(env))
+        draw_furnace(mut s, lt, set.furnace, FurnaceParams { eye: c0.eye })
+    } else {
+        let c0 = furnace_tight_cam(lt)
+        s.begin_shutter(c0, furnace_tight_cam(lt + shutter), kit_trace(env))
+        draw_furnace(mut s, lt, set.furnace, FurnaceParams { eye: c0.eye })
+        // The Candle: a grain of light on the inner edge, on the near side of the disk.
+        let at = v(-1.25, 0.16, 1.15)
+        draw_candle(mut s, lt, set.ships, CandleParams {
+            place: bloodshot.Transform3D.look_at(at, at.add(v(0.7, -0.05, -0.7)), v(0.0, 1.0, 0.0)).scaled(0.006, 0.006, 0.006)
+            detail: false, engine: 0.0, beacon_radius: 0.026, halo: 0.0
+        })
+    }
+}

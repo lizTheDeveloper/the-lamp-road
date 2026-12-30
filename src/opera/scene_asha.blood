@@ -1,0 +1,118 @@
+/// Asha: the star, the world, the ring station and the fleets, as the Asha scenes share them.
+namespace bloodshot.opera
+
+pub const ASHA_BLUE: bloodshot.V3 = bloodshot.V3 { x: 5.2, y: 6.0, z: 8.4 }
+
+/// Asha's star as a disc in the sky toward `dir`, and its light on everything. `dim` 0..1 walks
+/// the light from white through amber and red to nothing (the dark closing over it).
+pub fn asha_star(k: Kit, mut s: bloodshot.Scene3D, t: f32, dir: bloodshot.V3, irradiance: f32, dim: f32, disc: bool) {
+    let d = dir.unit()
+    if disc {
+        bloodshot.opera_kit.draw_star(mut s, t, k.star, bloodshot.opera_kit.StarParams {
+            center: d.mul(2400.0), radius: 60.0, radiance: bloodshot.opera_kit.key_light_color(bloodshot.opera_kit.KeyLight { color: ASHA_BLUE }, dim * 0.6), halo: 0.0
+        })
+    }
+    let c = bloodshot.opera_kit.key_light_color(bloodshot.opera_kit.KeyLight { color: v(0.86, 0.93, 1.1).mul(irradiance) }, dim)
+    if c.x + c.y + c.z > 1.0e-4 {
+        // With the disc drawn as a ball, light from a far point (no second disc to drift off it).
+        if disc { bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), d.mul(-1.0), c, 400.0) } else { s.directional(k.card, d.mul(-1.0), 1.1, c) }
+    }
+}
+
+/// The ring station stood on edge with its hero window's "up" along world +Y, at `at`, scaled by `k`.
+pub fn station_place(at: bloodshot.V3, k: f32) -> bloodshot.Transform3D {
+    let on_edge = bloodshot.Transform3D { x: v(1.0, 0.0, 0.0), y: v(0.0, 0.0, 1.0), z: v(0.0, -1.0, 0.0), origin: at }
+    on_edge.compose(bloodshot.opera_kit.wl_yaw(0.35 + PI * 0.5)).scaled(k, k, k)
+}
+
+// ── The battle layout: two walls of ships either side of a canyon that runs along +Z ──
+
+/// Where Asha's star stands in the battle scenes: ahead down the canyon, up and to the left.
+pub const ASHA_S: bloodshot.V3 = bloodshot.V3 { x: -0.50, y: 0.24, z: 0.83 }
+
+/// The Concord wall (left of the canyon, facing +X) and the Reach wall (right, facing -X).
+pub fn wall_concord(eye: bloodshot.V3, count: u32) -> bloodshot.opera_kit.FleetParams {
+    bloodshot.opera_kit.FleetParams {
+        seed: 3u64, count, eye, jitter: 0.10
+        place: bloodshot.Transform3D { x: v(0.0, 0.0, -1.0), y: v(0.0, 1.0, 0.0), z: v(1.0, 0.0, 0.0), origin: v(-38.0, 0.0, 0.0) }
+    }
+}
+
+pub fn wall_reach(eye: bloodshot.V3, count: u32) -> bloodshot.opera_kit.FleetParams {
+    bloodshot.opera_kit.FleetParams {
+        seed: 4u64, count, eye
+        place: bloodshot.Transform3D { x: v(0.0, 0.0, 1.0), y: v(0.0, 1.0, 0.0), z: v(-1.0, 0.0, 0.0), origin: v(38.0, 0.0, 0.0) }
+    }
+}
+
+/// How many ships a wall holds at this tier.
+pub fn wall_count(c: Ctx) -> u32 { if c.tier >= 3u32 { 180u32 } else if c.tier == 2u32 { 240u32 } else { 300u32 } }
+
+/// The world beyond the far end of the canyon, with the ring station beside it. `lights` scales its city lights.
+pub fn asha_world(k: Kit, c: Ctx, mut s: bloodshot.Scene3D, lights: f32) {
+    bloodshot.opera_kit.draw_planet(mut s, c.t, k.asha, bloodshot.opera_kit.PlanetParams {
+        place: bloodshot.Transform3D.at(v(60.0, -330.0, 640.0)).scaled(31.0, 31.0, 31.0), spin: 0.9 + 0.002 * c.t, cloud_spin: 0.001 * c.t
+        sun_dir: ASHA_S, lights, air: if c.volumes(true) { 1.0 } else { 0.0 }
+    })
+    bloodshot.opera_kit.draw_ring_station(mut s, c.t, k.station, bloodshot.opera_kit.RingStationParams {
+        place: bloodshot.Transform3D.at(v(30.0, -34.0, 300.0)).rotated_about(v(1.0, 0.0, 0.3), 1.05).scaled(4.0, 4.0, 4.0), spin: 0.02 * c.t, figure: false
+    })
+}
+
+/// A fleet dropping out of jump in a slow rolling wave down its wall: `time` seconds into the
+/// arrival, the wave taking `sweep` seconds to cross and each jump `dur` seconds.
+pub fn fleet_arriving(k: Kit, mut s: bloodshot.Scene3D, t: f32, f: bloodshot.opera_kit.Fleet, o: bloodshot.opera_kit.FleetParams, time: f32, sweep: f32, dur: f32) {
+    let cols = std.num.max<u64>(o.cols.to_u64(), 1u64)
+    for i in 0u64..o.count.to_u64() {
+        let along = (i % cols).to_f32() / cols.to_f32()
+        let ph = (time - sweep * (0.82 * along + 0.18 * bloodshot.opera_kit.rnd(o.seed + 40u64, i, 0u64))) / dur
+        if ph <= 0.0 { continue }
+        let pose = bloodshot.opera_kit.fleet_ship_pose(o, i, t)
+        if ph < 1.0 {
+            // The needle lies along the way the ship came: behind its stern.
+            let back = bloodshot.Transform3D.look_at(pose.origin, pose.origin.sub(pose.z), pose.y)
+            bloodshot.opera_kit.draw_jump(mut s, t, k.jump, bloodshot.opera_kit.JumpParams { place: back, phase: ph, arriving: true, length: 46.0, radius: 0.30, color: v(1.0, 0.74, 0.50), brightness: 0.8, halo: false })
+        }
+        if ph > 0.5 {
+            let ship = bloodshot.opera_kit.fleet_ship_class(f, o, i)
+            let far = pose.origin.sub(o.eye).length() > o.near + ship.length * 2.0
+            bloodshot.opera_kit.draw_capital_ship(mut s, t + i.to_f32(), ship, bloodshot.opera_kit.ShipParams { place: pose, engine: o.engine, windows: o.windows, far })
+        }
+    }
+}
+
+/// The star close enough to loom over the battle (acts IV and V): 330 units up the canyon.
+pub const ASHA_NEAR_D: f32 = 330.0
+pub const ASHA_NEAR_R: f32 = 42.0
+pub fn asha_near() -> bloodshot.V3 { ASHA_S.unit().mul(ASHA_NEAR_D) }
+
+/// The looming star with the dark over it: `close` and `bars` as `DarkPetals`; `shaft` 0..1 turns
+/// on the shafts of light through the seams (a heavy volume: top tiers only). Lights the scene by
+/// what still gets out, and returns that fraction.
+pub fn asha_lantern(k: Kit, c: Ctx, mut s: bloodshot.Scene3D, close: f32, bars: f32, shaft: f32, irradiance: f32) -> f32 {
+    asha_lantern_lit(k, c, mut s, close, bars, shaft, irradiance, 1.0)
+}
+
+/// `asha_lantern` with the disc's own brightness scaled by `disc`: scales crossing a bright disc
+/// flicker, so a shot where they fly off it keeps it low.
+pub fn asha_lantern_lit(k: Kit, c: Ctx, mut s: bloodshot.Scene3D, close: f32, bars: f32, shaft: f32, irradiance: f32, disc: f32) -> f32 {
+    let at = asha_near()
+    let petals = bloodshot.opera_kit.DarkPetals {
+        center: at, radius: ASHA_NEAR_R * 1.3, axis: v(0.25, 1.0, 0.12).unit(), close, bars
+        shaft: if c.volumes(true) { v(4.2, 2.6, 1.0).mul(0.085 * shaft) } else { v(0.0, 0.0, 0.0) }
+        tiles: if c.tier >= 2u32 { 320u32 } else { 520u32 }
+        // Flat black scales on the lower tiers: with two fleets in frame there is no time to shade them.
+        gloss: if c.tier >= 2u32 { 0.0 } else { 1.0 }
+    }
+    let light = bloodshot.opera_kit.dark_petals_light(petals)
+    let dim = 0.86 * (1.0 - light)
+    bloodshot.opera_kit.draw_star(mut s, c.t, k.star, bloodshot.opera_kit.StarParams {
+        center: at, radius: ASHA_NEAR_R, radiance: bloodshot.opera_kit.key_light_color(bloodshot.opera_kit.KeyLight { color: ASHA_BLUE.mul(disc * (0.5 + 1.0 * light * light + 0.5 * (1.0 - light))) }, dim * 0.62), halo: 0.0
+    })
+    if close > 0.01 {
+        bloodshot.opera_kit.draw_dark_petals(mut s, c.t, k.dark, petals)
+    }
+    let key = bloodshot.opera_kit.key_light_color(bloodshot.opera_kit.KeyLight { color: v(0.86, 0.93, 1.1).mul(irradiance) }, dim)
+    if key.x + key.y + key.z > 1.0e-4 { bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), ASHA_S.unit().mul(-1.0), key, 400.0) }
+    light
+}

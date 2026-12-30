@@ -1,0 +1,366 @@
+/// The cue sheet: what the score plays in each scene, and the motifs it is made of.
+///
+/// A cue is placed from the laid-out timeline, never from absolute film times: it gets its scene's
+/// real length (stretched to hold the speech) and when each line in it is spoken, and hangs its
+/// entries, cuts and silences on those. `score_stem` is the one way in.
+///
+/// The material, all in D:
+/// - the main theme, sixteen beats: 1 5 6 3' | 2' 1' 6 5 | 1 5 6 4' | 3' 2' 1'. Its notes, played
+///   one at a time, are the road motif: one note for each lamp.
+/// - the rhyme tune, four short phrases in 6/8 on the music box. Its last phrase stops on the
+///   second degree every time but one.
+/// - Rook's march, low and dotted, in the minor; its major form is played once.
+/// - Moth's pulse: a slow double beat.
+/// - the recorder's light: one soft high A every two seconds.
+namespace bloodshot.opera
+
+/// One spoken line of the scene a cue is written for, in scene seconds.
+pub struct ScoreLine {
+    pub speaker: str
+    pub text: str
+    pub t: f64
+    pub end: f64
+    pub words: Vec<WordTime>
+}
+
+/// What a cue knows about its scene.
+pub struct ScoreCue {
+    pub id: str
+    pub len: f64
+    pub lines: Vec<ScoreLine>
+    pub seed: u64
+}
+
+pub fn ScoreCue.of(tl: Timeline, i: u64) -> ScoreCue {
+    let sc = tl.scenes[i]
+    let lines: Vec<ScoreLine> = []
+    for k in sc.line_first..sc.line_end {
+        let l = tl.lines[k]
+        lines.push(ScoreLine { speaker: l.speaker.clone(), text: l.text.clone(), t: l.start_s - sc.start_s, end: l.end_s() - sc.start_s, words: l.words.clone() })
+    }
+    ScoreCue { id: sc.id.clone(), len: sc.len_s, lines: move lines, seed: sc.seed }
+}
+
+/// Index of `speaker`'s `n`th line (from 0) in the scene.
+pub fn ScoreCue.nth(c: ScoreCue, speaker: str, n: u64) -> Option<u64> {
+    let seen: u64 = 0
+    for i in 0..c.lines.len() {
+        if c.lines[i].speaker == speaker {
+            if seen == n { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+/// When `speaker`'s `n`th line starts; `frac` of the scene if the script no longer has it.
+pub fn ScoreCue.at(c: ScoreCue, speaker: str, n: u64, frac: f64) -> f64 {
+    match c.nth(speaker, n) { .Some(i) => c.lines[i].t, .None => c.len * frac }
+}
+
+pub fn ScoreCue.end_of(c: ScoreCue, speaker: str, n: u64, frac: f64) -> f64 {
+    match c.nth(speaker, n) { .Some(i) => c.lines[i].end, .None => c.len * frac }
+}
+
+/// Start of the first line; the scene's end when nobody speaks.
+pub fn ScoreCue.first(c: ScoreCue) -> f64 { if c.lines.is_empty() { c.len } else { c.lines[0].t } }
+
+/// End of the last line; 0 when nobody speaks.
+pub fn ScoreCue.last(c: ScoreCue) -> f64 { if c.lines.is_empty() { 0.0 } else { c.lines[c.lines.len() - 1].end } }
+
+/// When each sentence of line `i` starts.
+pub fn ScoreCue.sentences(c: ScoreCue, i: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if i >= c.lines.len() { return out }
+    let l = c.lines[i]
+    let words: Vec<str> = []
+    for raw in l.text.split(" ") {
+        let w = raw.trim()
+        if w.len > 0 { words.push(w.clone()) }
+    }
+    let fresh = true
+    for k in 0..std.num.min<u64>(words.len(), l.words.len()) {
+        if fresh { out.push(l.t + l.words[k].start_s.to_f64()) }
+        let b = words[k].byte(words[k].len - 1)
+        fresh = b == '.' || b == '?' || b == '!' || b == ','
+    }
+    out
+}
+
+/// When the last word of line `i` starts.
+pub fn ScoreCue.last_word(c: ScoreCue, i: u64) -> f64 {
+    let l = c.lines[i]
+    if l.words.is_empty() { l.t } else { l.t + l.words[l.words.len() - 1].start_s.to_f64() }
+}
+
+// ── Motifs ───────────────────────────────────────────────────────────────────
+
+/// Semitones above the tonic of scale degree `deg` (1 is the tonic, 8 the octave, 0 and below go down).
+pub fn scale_st(deg: i64, minor: bool) -> f32 {
+    let d = deg - 1
+    let oct = if d >= 0 { d / 7 } else { -((6 - d) / 7) }
+    let step = (d - oct * 7).to_u64()
+    let major_st: [f32; 7] = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0]
+    let minor_st: [f32; 7] = [0.0, 2.0, 3.0, 5.0, 7.0, 8.0, 10.0]
+    (if minor { minor_st[step] } else { major_st[step] }) + 12.0 * oct.to_f32()
+}
+
+priv const THEME_DEG: [i64; 15] = [1, 5, 6, 10, 9, 8, 6, 5, 1, 5, 6, 11, 10, 9, 8]
+priv const THEME_AT: [f64; 15] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.5, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.5, 14.0]
+priv const THEME_LEN: [f64; 15] = [1.0, 1.0, 1.0, 1.0, 1.5, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 0.5, 2.0]
+pub const THEME_NOTES: u64 = 15
+pub const THEME_BEATS: f64 = 16.0
+
+/// MIDI pitch of theme note `k` with the tonic at `tonic`.
+pub fn theme_midi(k: u64, tonic: f32, minor: bool) -> f32 { tonic + scale_st(THEME_DEG[k % 15], minor) }
+pub fn theme_at(k: u64) -> f64 { THEME_AT[k % 15] }
+
+/// Plays theme notes `from..to` on `timbre`, legato, the first at `t0`, `beat` seconds a beat.
+/// `n` carries the level and colour; its time, length and pitch are filled in.
+pub fn Desk.theme(mut d: Desk, timbre: u64, t0: f64, beat: f64, from: u64, to: u64, tonic: f32, minor: bool, n: Note) {
+    for k in from..to {
+        let t = t0 + (THEME_AT[k] - THEME_AT[from]) * beat
+        d.note(timbre, Note { t, dur: THEME_LEN[k] * beat * 0.96, midi: theme_midi(k, tonic, minor), ..n })
+    }
+}
+
+/// The harmony under theme bar `bar` (0..4), as chord root above the tonic and whether it is minor.
+/// Bar 3 is the dominant; its second half (`late`) comes home.
+pub fn theme_chord(bar: u64, late: bool, minor: bool) -> (f32, bool) {
+    if minor {
+        if bar == 0 { return (0.0, true) }
+        if bar == 1 { return (-4.0, false) }
+        if bar == 2 { return (5.0, true) }
+        return if late { (0.0, true) } else { (-5.0, false) }
+    }
+    if bar == 0 { return (0.0, false) }
+    if bar == 1 { return (-3.0, true) }
+    if bar == 2 { return (5.0, false) }
+    if late { (0.0, false) } else { (-5.0, false) }
+}
+
+/// An open four-part chord on `timbre`: root an octave down, fifth, third and fifth above.
+pub fn Desk.chord(mut d: Desk, timbre: u64, root: f32, minor: bool, n: Note) {
+    let third: f32 = if minor { 3.0 } else { 4.0 }
+    d.note(timbre, Note { midi: root - 12.0, pan: -0.25, ..n })
+    d.note(timbre, Note { midi: root - 5.0, pan: 0.3, ..n })
+    d.note(timbre, Note { midi: root + third, pan: -0.1, ..n })
+    d.note(timbre, Note { midi: root + 7.0, pan: 0.2, db: n.db - 2.0, ..n })
+}
+
+/// The theme's chords for bars `from..to` under a statement that starts at `t0`.
+pub fn Desk.theme_chords(mut d: Desk, timbre: u64, t0: f64, beat: f64, from: u64, to: u64, tonic: f32, minor: bool, n: Note) {
+    for bar in from..to {
+        let t = t0 + (bar - from).to_f64() * 4.0 * beat
+        if bar % 4 == 3 {
+            let (r0, m0) = theme_chord(3, false, minor)
+            let (r1, m1) = theme_chord(3, true, minor)
+            d.chord(timbre, tonic + r0, m0, Note { t, dur: beat * 2.0, ..n })
+            d.chord(timbre, tonic + r1, m1, Note { t: t + beat * 2.0, dur: beat * 2.0, ..n })
+        } else {
+            let (r, m) = theme_chord(bar % 4, false, minor)
+            d.chord(timbre, tonic + r, m, Note { t, dur: beat * 4.0, ..n })
+        }
+    }
+}
+
+/// Rhyme phrase `p` (0..4): semitones above the tonic and lengths in eighths. A phrase is six
+/// eighths long. `resolved` lets the last phrase come home; otherwise it hangs on the second.
+pub fn rhyme_phrase(p: u64, resolved: bool) -> (Vec<f32>, Vec<f64>) {
+    if p == 0 { return ([4.0, 2.0, 0.0, -5.0], [2.0, 1.0, 2.0, 1.0]) }
+    if p == 1 { return ([4.0, 2.0, 0.0, 2.0], [2.0, 1.0, 1.0, 2.0]) }
+    if p == 2 { return ([5.0, 4.0, 2.0, -3.0], [2.0, 1.0, 2.0, 1.0]) }
+    if resolved { return ([-5.0, 0.0, 2.0, 4.0, 2.0, 0.0], [1.0, 1.0, 1.0, 1.0, 2.0, 4.0]) }
+    ([-5.0, 0.0, 2.0, 4.0, 2.0], [1.0, 1.0, 1.0, 1.0, 2.0])
+}
+
+/// How the music box plays the rhyme.
+@derive(Copy)
+pub struct MusicBox {
+    pub eighth: f64 = 0.28
+    pub tonic: f32 = 74.0
+    pub db: f32 = -24.0
+    /// 0 as written (major), 1 minor, 2 wrong: minor, with a sour shadow underneath.
+    pub mode: u8 = 0u8
+    pub resolved: bool = false
+    pub tone: f32 = 0.55
+    pub pan: f32 = 0.12
+}
+
+/// One phrase of the rhyme on the music box, its first note at `t`. Returns when the phrase ends.
+pub fn Desk.rhyme(mut d: Desk, t: f64, p: u64, b: MusicBox) -> f64 {
+    let (notes, lens) = rhyme_phrase(p % 4, b.resolved)
+    let at = t
+    for k in 0..notes.len() {
+        let st = if b.mode != 0u8 && notes[k] == 4.0 { 3.0f32 } else { notes[k] }
+        let midi = b.tonic + st
+        let side: f32 = if (k & 1) == 0 { -b.pan } else { b.pan }
+        d.glass(GlassNote { t: at, midi, db: b.db - (if k == 0 { 0.0 } else { 1.5 }), pan: side, decay: 1.25, tone: b.tone })
+        if b.mode == 2u8 {
+            d.glass(GlassNote { t: at + 0.03, midi: midi - 11.65, db: b.db - 5.0, pan: -side, attack_ms: 60.0, decay: 2.2, detune: 14.0, tone: 0.2, send: 0.7 })
+        }
+        at += lens[k] * b.eighth
+    }
+    at
+}
+
+/// The whole rhyme from `t`, phrase after phrase, until `until`; `rest` eighths between rounds.
+pub fn Desk.rhyme_loop(mut d: Desk, t: f64, until: f64, rest: f64, b: MusicBox) {
+    let at = t
+    let p: u64 = 0
+    while at < until {
+        let (notes, lens) = rhyme_phrase(p % 4, b.resolved)
+        let x = at
+        for k in 0..notes.len() {
+            if x < until {
+                let st = if b.mode != 0u8 && notes[k] == 4.0 { 3.0f32 } else { notes[k] }
+                let side: f32 = if (k & 1) == 0 { -b.pan } else { b.pan }
+                d.glass(GlassNote { t: x, midi: b.tonic + st, db: b.db - (if k == 0 { 0.0 } else { 1.5 }), pan: side, decay: 1.25, tone: b.tone })
+            }
+            x += lens[k] * b.eighth
+        }
+        at += 6.0 * b.eighth
+        p += 1
+        if p % 4 == 0 { at += rest * b.eighth }
+    }
+}
+
+priv const MARCH_ST: [f32; 12] = [0.0, 0.0, 3.0, 2.0, 0.0, -5.0, -5.0, -5.0, -4.0, -5.0, -7.0, -5.0]
+priv const MARCH_AT: [f64; 12] = [0.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 9.5, 10.0, 11.0, 12.0, 14.0]
+priv const MARCH_LEN: [f64; 12] = [1.5, 0.5, 1.0, 1.0, 2.0, 2.0, 1.5, 0.5, 1.0, 1.0, 2.0, 2.0]
+pub const MARCH_BEATS: f64 = 16.0
+
+/// How Rook's march is played.
+@derive(Copy)
+pub struct March {
+    pub beat: f64 = 0.92
+    pub db: f32 = -24.0
+    /// The tune in the low horns and cellos; without it only the tread is left.
+    pub tune: bool = true
+    pub drums: bool = true
+    /// Sul ponticello and no vibrato: the cold reading.
+    pub cold: bool = false
+    pub tick: bool = false
+}
+
+/// Rook's march (D minor, tonic D3) from `t0` until `until`, round after round.
+pub fn Desk.march(mut d: Desk, t0: f64, until: f64, m: March) {
+    let t = t0
+    let round: u64 = 0
+    while t < until {
+        if m.tune {
+            for k in 0u64..12u64 {
+                let at = t + MARCH_AT[k] * m.beat
+                if at >= until { break }
+                let dur = MARCH_LEN[k] * m.beat * 0.9
+                d.note(HORN, Note { t: at, dur, midi: 50.0 + MARCH_ST[k], db: m.db, att: 0.09, rel: 0.5, bright: if m.cold { 0.05 } else { 0.2 }, bloom: 0.3, vib: 2.0, pan: -0.2 })
+                d.note(STRINGS, Note {
+                    t: at, dur, midi: 38.0 + MARCH_ST[k], db: m.db - 2.0, att: 0.07, rel: 0.45, pan: 0.25
+                    bright: if m.cold { 0.85 } else { 0.2 }, vib: if m.cold { 0.0 } else { 4.0 }, detune: if m.cold { 4.0 } else { 8.0 }
+                })
+            }
+        }
+        // The tread: a low D on every other beat, and a far drum on the bar.
+        for b in 0u64..16u64 {
+            let at = t + b.to_f64() * m.beat
+            if at >= until { break }
+            if (b & 1) == 0 {
+                let root: f32 = if b >= 8 && b < 12 { 21.0 + 12.0 } else { 26.0 }
+                d.note(STRINGS, Note { t: at, dur: m.beat * 0.45, midi: root, db: m.db - 3.0, att: 0.02, rel: 0.5, bright: 0.1, vib: 0.0 })
+                d.note(SUB, Note { t: at, dur: m.beat * 0.5, midi: root, db: m.db - 5.0, att: 0.02, rel: 0.4 })
+            }
+            if m.drums && (b & 3) == 0 { d.drum(at, 44.0, 0.7, m.db + (if b == 0 { 4.0 } else { 0.0 })) }
+            if m.tick {
+                d.tick(at, 2300.0, m.db - 7.0, -0.35)
+                d.tick(at + m.beat * 0.5, 1900.0, m.db - 10.0, 0.35)
+            }
+        }
+        t += MARCH_BEATS * m.beat
+        round += 1
+    }
+    let _ = round
+}
+
+/// Moth's pulse: one slow double beat at `t`.
+pub fn Desk.pulse(mut d: Desk, t: f64, db: f32) {
+    d.drum(t, 48.0, 0.22, db)
+    d.drum(t + 0.27, 43.0, 0.3, db - 3.5)
+}
+
+/// The recorder's light: a soft high A every two seconds from `t0` until `until`.
+pub fn Desk.light(mut d: Desk, t0: f64, until: f64, db: f32) {
+    let t = t0
+    let k: u64 = 0
+    while t < until {
+        d.glass(GlassNote { t, midi: 81.0, db, pan: if (k & 1) == 0 { -0.12 } else { 0.12 }, attack_ms: 35.0, decay: 1.7, tone: 0.3, send: 0.6 })
+        t += 2.0
+        k += 1
+    }
+}
+
+/// One lamp of the road: a glass note that blooms, with a string and a touch of bronze under it.
+pub fn Desk.lamp(mut d: Desk, t: f64, midi: f32, db: f32, hold: f64) {
+    d.glass(GlassNote { t, midi, db, attack_ms: 25.0, decay: 3.2, tone: 0.35, detune: 3.0, send: 0.6 })
+    d.glass(GlassNote { t: t + 0.01, midi: midi + 12.0, db: db - 9.0, attack_ms: 60.0, decay: 2.0, tone: 0.5, pan: 0.2 })
+    d.note(STRINGS, Note { t, dur: hold, midi: midi - 12.0, db: db - 7.0, att: 0.5, rel: 2.0, arc: 0.5, bright: 0.1 })
+}
+
+// ── Dispatch ─────────────────────────────────────────────────────────────────
+
+/// Each cue's place in the film's dynamics, in dB on its whole stem. The cues are written at the
+/// levels their players naturally sit at; this is the one table that balances scene against scene.
+priv fn cue_trim_db(id: str) -> f32 {
+    let ids: [str; 28] = [
+        "a1s1", "title", "a1s2", "a1s3", "a1s4", "a1s5", "a2s1", "a2s2", "a2s3", "a2s4", "a2s5", "a3s1", "a3s2", "a3s3",
+        "a3s4", "a3s5", "a4s1", "a4s2", "a4s3", "a4s4", "a4s5", "a5s1", "a5s2", "a5s3", "a5s4", "a5s5", "a5s6", "credits",
+    ]
+    let trims: [f32; 28] = [
+        6.0, 4.0, 7.0, 8.0, 8.0, 2.0, 0.0, 7.0, 8.0, 10.0, -1.0, 7.0, 3.0, 9.0,
+        8.0, 5.0, 5.0, -2.0, 7.0, 7.0, 6.0, 6.0, -1.0, -3.0, -5.0, 6.0, -1.0, 3.0,
+    ]
+    for k in 0u64..28u64 { if id.starts_with(ids[k]) { return trims[k] } }
+    0.0
+}
+
+/// The music stem for scene `i`: stereo, the scene's length plus `SCORE_TAIL_S`.
+pub fn score_stem(tl: Timeline, i: u64) -> Vec<f32> {
+    let c = ScoreCue.of(tl, i)
+    let id = c.id.clone()
+    let stem = if id == "title" { cue_title(c) } else if id == "credits" { cue_credits(c) }
+        else if id.starts_with("a1") { cue_act1(c) } else if id.starts_with("a2") { cue_act2(c) }
+        else if id.starts_with("a3") { cue_act3(c) } else if id.starts_with("a4") { cue_act4(c) }
+        else if id.starts_with("a5") { cue_act5(c) } else { Desk.new(c.len, c.seed).finish() }
+    let g = std.f64.pow(10.0, cue_trim_db(id).to_f64() / 20.0).to_f32()
+    for k in 0..stem.len() { stem[k] *= g }
+    stem
+}
+
+priv fn cue_title(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 4.5
+    // The first three lamps of the road over one warm chord: the theme, before anyone knows it.
+    d.chord(STRINGS, 50.0, false, Note { t: 0.3, dur: c.len - 2.6, db: -25.0, att: 2.2, rel: 3.0, arc: 0.6 })
+    d.note(SUB, Note { t: 0.3, dur: c.len - 2.0, midi: 26.0, db: -24.0, att: 2.0, rel: 3.0 })
+    d.lamp(0.8, 74.0, -22.0, 4.0)
+    d.lamp(2.4, 81.0, -22.0, 3.5)
+    d.lamp(4.0, 83.0, -22.0, 3.0)
+    d.finish()
+}
+
+priv fn cue_credits(c: ScoreCue) -> Vec<f32> {
+    let d = Desk.new(c.len, c.seed)
+    d.hall_s = 4.5
+    d.chord(STRINGS, 50.0, false, Note { t: 0.4, dur: 5.0, db: -24.0, att: 1.5, rel: 2.0 })
+    d.chord(STRINGS, 45.0, false, Note { t: 5.4, dur: 2.3, db: -24.0, att: 0.8, rel: 1.5 })
+    d.chord(STRINGS, 50.0, false, Note { t: 7.8, dur: 5.0, db: -23.0, att: 0.8, rel: 3.5 })
+    d.note(SUB, Note { t: 0.4, dur: 12.0, midi: 26.0, db: -24.0, att: 1.5, rel: 3.0 })
+    let b = MusicBox { eighth: 0.31, db: -22.0, resolved: true }
+    let t = d.rhyme(1.2, 0, b)
+    t = d.rhyme(t, 1, b)
+    t = d.rhyme(t, 2, b)
+    let _ = d.rhyme(t, 3, b)
+    d.light(10.4, 13.0, -26.0)
+    let stem = d.finish()
+    stem_ramp(mut stem, c.len - 3.6, c.len - 0.3, 1.0, 0.0)
+    move stem
+}

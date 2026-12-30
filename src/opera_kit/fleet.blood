@@ -1,0 +1,95 @@
+/// Opera kit · fleets of hundreds.
+///
+/// A fleet is a wall of ships in ranks: columns across, rows up, layers deep, with seeded
+/// jitter and a slow drift. Ships near the camera get the full model (3–4 instances); the
+/// rest use the far LOD (2 instances), so 300 ships cost about 650 instances.
+namespace bloodshot.opera_kit
+
+/// The ship classes one fleet draws from.
+@derive(Copy)
+pub struct Fleet {
+    pub frigate: CapitalShip
+    pub cruiser: CapitalShip
+    pub flagship: CapitalShip
+    /// Slot 0 is the flagship when true.
+    pub has_flagship: bool
+}
+
+/// Per-frame fleet state.
+@derive(Copy)
+pub struct FleetParams {
+    pub seed: u64 = 1u64
+    pub count: u32 = 300u32
+    /// Formation frame: origin is the centre of the wall, local +Z the heading, the wall
+    /// spans local X (columns) and Y (rows) and is `count / (cols * rows)` layers deep along -Z.
+    pub place: bloodshot.Transform3D = bloodshot.Transform3D {}
+    pub cols: u32 = 24u32
+    pub rows: u32 = 6u32
+    /// Slot pitch across, up and deep, in units.
+    pub spacing: bloodshot.V3 = bloodshot.V3 { x: 10.0, y: 6.5, z: 18.0 }
+    /// Seeded offset of each ship inside its slot, as a fraction of the pitch.
+    pub jitter: f32 = 0.28
+    /// 0..1: every ship swings, staggered and slowly, from the formation heading to `turn_to`.
+    pub turn: f32 = 0.0
+    /// World-space heading at `turn` = 1.
+    pub turn_to: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 0.0, z: 0.0 }
+    /// Camera position, for LOD.
+    pub eye: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Ships closer than this to `eye` get the full model.
+    pub near: f32 = 70.0
+    pub engine: f32 = 0.5
+    pub windows: f32 = 1.0
+    /// 0..1: the whole fleet as lamps (see `ShipParams.lamp`).
+    pub lamp: f32 = 0.0
+}
+
+/// Which class sits in slot `i`.
+pub fn fleet_ship_class(f: Fleet, o: FleetParams, i: u64) -> CapitalShip {
+    if f.has_flagship && i == 0u64 { return f.flagship }
+    if rnd(o.seed + 5u64, i, 0u64) < 0.20 { f.cruiser } else { f.frigate }
+}
+
+/// Where ship `i` is at time `t` (seconds): formation slot + jitter + drift + turn.
+pub fn fleet_ship_pose(o: FleetParams, i: u64, t: f32) -> bloodshot.Transform3D {
+    let cols = std.num.max<u64>(o.cols.to_u64(), 1u64)
+    let rows = std.num.max<u64>(o.rows.to_u64(), 1u64)
+    let per = cols * rows
+    // Slot 0 (the flagship) sits at the centre of the front face.
+    let slot = if i == 0u64 { (rows / 2u64) * cols + cols / 2u64 } else if i == (rows / 2u64) * cols + cols / 2u64 { 0u64 } else { i }
+    let cx = (slot % cols).to_f32() - (cols.to_f32() - 1.0) * 0.5
+    let cy = ((slot / cols) % rows).to_f32() - (rows.to_f32() - 1.0) * 0.5
+    let cz = (slot / per).to_f32()
+    let j = o.jitter
+    let ph = TAU * rnd(o.seed, i, 4u64)
+    let local = v(
+        (cx + j * sgn(o.seed, i, 1u64)) * o.spacing.x + 0.25 * std.f32.sin(t * 0.11 + ph),
+        (cy + j * sgn(o.seed, i, 2u64) + 0.35 * (cz % 2.0)) * o.spacing.y + 0.20 * std.f32.sin(t * 0.09 + ph * 1.7),
+        -(cz + j * sgn(o.seed, i, 3u64)) * o.spacing.z + 0.4 * std.f32.sin(t * 0.07 + ph * 0.6))
+    let pos = o.place.point(local)
+    let h0 = o.place.z.unit()
+    let up0 = o.place.y.unit()
+    // Staggered, eased swing on to the new heading.
+    let lag = 0.45 * rnd(o.seed + 9u64, i, 0u64)
+    let u = step01(0.0, 1.0, sat((o.turn - lag) / 0.55))
+    let h1 = o.turn_to.unit()
+    let axis0 = h0.cross(h1)
+    let sin_a = axis0.length()
+    let cos_a = h0.dot(h1)
+    let ang = std.f32.atan2(sin_a, cos_a)
+    let axis = if sin_a > 1.0e-5 { axis0.mul(1.0 / sin_a) } else { up0 }
+    let roll = 0.03 * std.f32.sin(t * 0.13 + ph)
+    let base = bloodshot.Transform3D { x: up0.cross(h0).unit(), y: up0, z: h0, origin: pos }
+    base.rotated_about(axis, ang * u).rotated_about(h0, roll)
+}
+
+/// Draw the fleet. Pure function of (t, params).
+pub fn draw_fleet(mut s: bloodshot.Scene3D, t: f32, f: Fleet, o: FleetParams) {
+    for i in 0u64..o.count.to_u64() {
+        let pose = fleet_ship_pose(o, i, t)
+        let ship = fleet_ship_class(f, o, i)
+        let d = pose.origin.sub(o.eye).length()
+        let far = d > o.near + ship.length * 2.0
+        let eng = o.engine * (0.8 + 0.2 * rnd(o.seed + 7u64, i, 1u64))
+        draw_capital_ship(mut s, t + i.to_f32(), ship, ShipParams { place: pose, engine: eng, windows: o.windows, lamp: o.lamp, far })
+    }
+}

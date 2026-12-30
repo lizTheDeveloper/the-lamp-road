@@ -1,0 +1,63 @@
+/// Opera kit · a star you can look at: a granulated photosphere with darker spots, plus a soft
+/// corona halo. It is an emitter (it lights whatever is near it); for a distant key light on a
+/// whole scene add `Scene3D.directional` with the same colour.
+namespace bloodshot.opera_kit
+
+@derive(Copy)
+pub struct Star {
+    pub ball: bloodshot.MeshId
+    pub surface: bloodshot.Map3D
+    pub box: bloodshot.MeshId
+    pub halo: bloodshot.VolId
+}
+
+@derive(Copy)
+priv struct StarKernel { priv w: u32, priv h: u32, priv seed: u32 }
+
+impl bloodshot.PixelKernel<bloodshot.Rgba2D> for StarKernel {
+    fn eval(k: StarKernel, x: u32, y: u32) -> bloodshot.Rgba2D {
+        let lon = (x.to_f32() + 0.5) / k.w.to_f32() * TAU
+        let lat = (0.5 - (y.to_f32() + 0.5) / k.h.to_f32()) * PI
+        let d = v(std.f32.cos(lat) * std.f32.cos(lon), std.f32.sin(lat), std.f32.cos(lat) * std.f32.sin(lon))
+        let n = bloodshot.Noise { seed: k.seed }
+        let cells = n.worley3(d.x * 26.0, d.y * 26.0, d.z * 26.0)
+        let gran = step01(0.0, 0.55, cells.f2_minus_f1.value)
+        let big = n.fbm3(d.x * 2.2, d.y * 2.2, d.z * 2.2, 5u32)
+        let spot = 1.0 - 0.75 * step01(0.36, 0.52, big) * step01(0.2, 0.9, std.f32.cos(lat * 1.4))
+        let fac = 1.0 + 0.35 * step01(0.1, 0.4, n.fbm3(d.x * 5.0 + 9.0, d.y * 5.0, d.z * 5.0, 4u32))
+        let g = sat((0.50 + 0.38 * gran) * spot * fac)
+        // Spots and lanes run cooler: push them toward red.
+        bloodshot.Rgba2D { r: std.f32.pow(g, 0.8), g: g, b: std.f32.pow(g, 1.35), a: 1.0 }
+    }
+}
+
+/// Bake the photosphere once.
+pub fn build_star(mut g: bloodshot.Geometry3D, seed: u64) -> Star needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let img = bloodshot.Color2D.bake_par(1024u32, 512u32, StarKernel { w: 1024u32, h: 512u32, seed: (seed & 0xFFFFu64).to_u32() })
+    Star { ball: g.add(uv_sphere(64u64, 32u64, false)), surface: img.upload_srgb(mut g)?, box: g.add(volume_box()), halo: build_halo_volume(mut g, 2.5)? }
+}
+
+@derive(Copy)
+pub struct StarParams {
+    pub center: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub radius: f32 = 1.0
+    /// Photosphere radiance (colour times brightness). About 3..8 reads as a star without
+    /// flooding the frame; the grade's bloom does the rest.
+    pub radiance: bloodshot.V3 = bloodshot.V3 { x: 6.0, y: 4.4, z: 2.4 }
+    /// Corona halo strength, 0 = none.
+    pub halo: f32 = 1.0
+    /// Halo size in star radii.
+    pub halo_radius: f32 = 3.0
+}
+
+/// A star at `center`. 2 instances (photosphere, corona volume). `t` turns it slowly.
+pub fn draw_star(mut s: bloodshot.Scene3D, t: f32, st: Star, o: StarParams) {
+    let r = o.radius
+    s.instance(st.ball, bloodshot.Transform3D.at(o.center).rotated_about(v(0.15, 1.0, 0.0).unit(), 0.02 * t).scaled(r, r, r),
+        bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), roughness: 1.0, emission: o.radiance, emissive_map: st.surface })
+    if o.halo > 0.0 {
+        let tint = o.radiance.mul(1.0 / std.num.max<f32>(1.0e-3, std.num.max<f32>(o.radiance.x, std.num.max<f32>(o.radiance.y, o.radiance.z))))
+        let r2 = r * o.halo_radius
+        s.instance(st.box, bloodshot.Transform3D.at(o.center).scaled(r2, r2, r2), halo_material(st.halo, tint.mul(0.9 * o.halo), r2))
+    }
+}

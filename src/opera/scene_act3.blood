@@ -1,0 +1,195 @@
+/// Act III · the voice in the dark.
+namespace bloodshot.opera
+
+// ── a3s1 · the nebula ────────────────────────────────────────────────────────
+
+priv fn nebula_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, c.len, t)
+    cam(orbit(v(0.0, 2.0, 0.0), 58.0 - 14.0 * (0.6 * u + 0.4 * glide(u)), 0.55 + 0.16 * u, 0.06 + 0.03 * u), v(-3.0, 3.0, 0.0), 0.034)
+}
+
+/// A pillar of dust standing `height` tall on `base`, turned by `yaw`: dark against the lit gas.
+priv fn dust_pillar(k: Kit, mut s: bloodshot.Scene3D, base: bloodshot.V3, yaw: f32, height: f32, wide: f32) {
+    let dust = bloodshot.Material3D { albedo: v(0.050, 0.030, 0.036), roughness: 1.0, specular_weight: 0.0 }
+    s.instance(k.zoom.pillar, bloodshot.Transform3D.at(base).rotated_about(v(0.0, 1.0, 0.0), yaw).scaled(height * wide, height, height * wide), dust)
+}
+
+/// a3s1 · a single warm light hiding in a cloud where stars are born.
+pub fn nebula(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    c.expose(mut s, nebula_cam(c, c.t), nebula_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_ROSE, 4.1 + 0.0015 * c.t, 2.0), Budget { bounces: 2u32 }))
+    dust_pillar(k, mut s, v(-34.0, -62.0, -30.0), 0.4, 82.0, 1.0)
+    dust_pillar(k, mut s, v(30.0, -74.0, -46.0), 2.6, 104.0, 0.9)
+    dust_pillar(k, mut s, v(64.0, -78.0, 10.0), 4.4, 70.0, 1.1)
+    dust_pillar(k, mut s, v(-80.0, -70.0, -90.0), 1.3, 110.0, 0.8)
+    // Newborn stars, lighting the gas and the pillars' edges.
+    let young: [bloodshot.V3; 3] = [v(-12.0, 34.0, -70.0), v(46.0, 12.0, -90.0), v(-70.0, -8.0, -40.0)]
+    for i in 0u64..3u64 {
+        s.instance(k.ball, bloodshot.Transform3D.at(young[i]).scaled(0.9, 0.9, 0.9), ink(v(7.0, 8.0, 11.0)))
+        s.point_light(k.card, bloodshot.PointLight3D { position: young[i], intensity: v(0.8, 0.9, 1.2).mul(2600.0), softening2: 4.0, radius: 0.9 })
+    }
+    // The Candle with every light off but one.
+    let bob = v(0.0, 0.4 * std.f32.sin(0.11 * c.t), 0.0)
+    bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams {
+        place: nose_to(bob, bob.add(v(-1.0, 0.04, -0.35)), v(0.05, 1.0, 0.0), 1.0), lamp: 0.0, windows: 0.0, engine: 0.0, running: 1.6
+    })
+    bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), v(0.5, -0.4, -0.75), v(0.9, 0.7, 0.8), 400.0)
+    look(0.02, 1.1)
+}
+
+/// a3s2 · the stars going out behind a living shadow. The camera does not move.
+pub fn the_dark_passes(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = cam(v(0.0, 0.0, 40.0), v(0.0, 0.0, 0.0), 0.028)
+    c.expose(mut s, lens, lens, c.trace(k.sky(SKY_ROSE, 1.9, 1.3), Budget {}))
+    let head = 0.02 + 0.93 * span(1.0, c.len - 2.0, c.t)
+    bloodshot.opera_kit.draw_dark_river(mut s, c.t, k.dark, bloodshot.opera_kit.DarkRiver {
+        p0: v(-46.0, -6.0, 0.0), p1: v(-6.0, 14.0, -4.0), p2: v(44.0, -2.0, 0.0), width: 8.5
+        head, flow: 0.03, skin: if c.tier >= 3u32 { 1000u32 } else { 1500u32 }, flocks: if c.tier >= 3u32 { 600u32 } else { 900u32 }, grain: 0.20, ember: 0.6
+    })
+    // A little starlight from behind and above, so the scales inside turn and glint along their edges.
+    bloodshot.opera_kit.wl_far_light(mut s, k.card, v(0.0, 0.0, 0.0), v(0.45, -0.75, -0.45), v(0.26, 0.26, 0.32), 400.0)
+    // The pinprick that gives its size away.
+    s.instance(k.ball, bloodshot.Transform3D.at(v(6.0, -6.5, 12.0)).scaled(0.045, 0.045, 0.045), ink(v(10.0, 6.0, 2.2)))
+    look(0.02, 1.0)
+}
+
+// ── a3s3 · first words ───────────────────────────────────────────────────────
+
+priv const WORDS_DARK: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: -30.0 }
+
+priv fn words_cut(c: Ctx) -> f32 { c.line(3, c.len * 0.3) - 1.2 }
+
+priv fn words_scout(c: Ctx, t: f32) -> bloodshot.V3 {
+    // Out from the Candle, nice and slow, and slower as the dark turns to look.
+    let u = settle(span(0.0, words_cut(c) + 6.0, t))
+    v(0.6 * std.f32.sin(0.2 * t), 0.3 * std.f32.sin(0.13 * t + 1.0), 64.0 - 58.0 * u)
+}
+
+priv fn words_behind_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let p = words_scout(c, t)
+    let u = span(0.0, words_cut(c), t)
+    cam(p.add(v(1.6 - 0.8 * u, 1.1, 6.5 + 2.0 * u)), vmix(p, WORDS_DARK, 0.35).add(v(2.6, 1.3, 0.0)), 0.026)
+}
+
+priv fn words_reverse_cam(st: f32, len: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, len, st)
+    cam(v(4.5 - 2.0 * u, -3.0 + 1.0 * u, -34.0 - 9.0 * (0.7 * u + 0.3 * glide(u))), v(0.0, 0.6, 6.0), 0.022)
+}
+
+/// a3s3 · one small lamp, and the whole dark turned to look at it.
+pub fn first_words(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let cut = words_cut(c)
+    let env = k.sky(SKY_ROSE, 1.9, 0.85)
+    let turn = ramp(c.line(1, 6.0) - 2.5, cut + 2.0, c.t)
+    let scout = words_scout(c, c.t)
+    let count: u32 = if c.tier >= 3u32 { 1300u32 } else { 2100u32 }
+    if c.t < cut {
+        c.expose(mut s, words_behind_cam(c, c.t), words_behind_cam(c, c.t + c.shutter_s), c.trace(env, Budget { bounces: 2u32 }))
+        // The Candle, left behind.
+        bloodshot.opera_kit.draw_candle(mut s, c.t, k.ships, bloodshot.opera_kit.CandleParams {
+            place: nose_to(v(5.5, -1.6, 68.0), v(4.0, -1.4, 0.0), v(0.0, 1.0, 0.0), 0.8), halo: 0.0, detail: c.t < 12.0
+        })
+    } else {
+        let st = c.t - cut
+        c.expose_shot(mut s, words_reverse_cam(st, c.len - cut), words_reverse_cam(st + c.shutter_s, c.len - cut), st, c.trace(env, Budget { bounces: 2u32 }))
+    }
+    bloodshot.opera_kit.draw_scout(mut s, c.t, k.ships, bloodshot.opera_kit.ScoutParams {
+        place: nose_to(scout, scout.add(v(0.0, 0.0, -1.0)), v(0.0, 1.0, 0.0), 0.55), halo: 0.0, lamp: if c.t < cut { 0.4 * (1.0 - ramp(cut - 2.5, cut - 0.4, c.t)) } else { 0.0 }, engine: 0.0
+    })
+    // From far inside the dark her lamp is under a pixel: draw it as a small steady ball so it cannot twinkle.
+    if c.t >= cut { s.instance(k.ball, bloodshot.Transform3D.at(scout.add(v(0.0, 0.0, -1.0))).scaled(0.26, 0.26, 0.26), ink(v(2.6, 2.2, 1.7).mul(ramp(cut + 0.3, cut + 3.0, c.t)))) }
+    // Her lamp on the scales: the only light there is.
+    s.point_light(k.card, bloodshot.PointLight3D { position: scout.add(v(0.0, 0.0, -1.4)), intensity: v(1.0, 0.80, 0.52).mul(26.0 * (1.0 - ramp(cut - 2.5, cut - 0.4, c.t) * (1.0 - ramp(cut + 0.3, cut + 3.0, c.t)))), softening2: 1.0, radius: 0.2 })
+    // The whole flock bends toward the lamp and opens around it, like an eye.
+    bloodshot.opera_kit.draw_dark_shapes(mut s, c.t, k.dark, bloodshot.opera_kit.DarkShapes {
+        center: WORDS_DARK.add(v(0.0, 0.0, 22.0 * turn)), scale: 9.5, facing: v(0.0, 0.0, 1.0), from: 0u32, to: 4u32, morph: turn, count, ember: 0.6, grain: 0.21
+    })
+    look(0.02, 1.0)
+}
+
+// ── a3s4 · naming ────────────────────────────────────────────────────────────
+
+priv fn naming_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let u = span(0.0, c.len, t)
+    cam(orbit(v(0.0, 0.0, 0.0), 9.6 - 0.8 * u, -0.25 + 0.55 * u, 0.20 - 0.05 * u), v(0.0, 0.0, 0.0), 0.032)
+}
+
+/// a3s4 · a shadow the size of a sun, drawing pictures for one small ship.
+pub fn naming(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = naming_cam(c, c.t)
+    // The gas dims a little before the copy falls apart: a loose cloud of black scales drifting over bright gas flickers.
+    let gas = 0.82 - 0.34 * ramp(c.line(12, c.len * 0.72) - 6.0, c.line(12, c.len * 0.72) + 1.0, c.t)
+    c.expose(mut s, lens, naming_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_ROSE, 1.2, gas), Budget { bounces: 2u32 }))
+    let o = v(0.0, 0.0, 0.0)
+    bloodshot.opera_kit.draw_scout(mut s, c.t, k.ships, bloodshot.opera_kit.ScoutParams {
+        place: nose_to(v(0.0, -0.02, 0.2), v(0.3, 0.0, -1.0), v(0.1, 1.0, 0.0), 0.12), halo: 0.0, engine: 0.2
+    })
+    // While the copy stands and falls apart, loose black scales cross in front of the lamp's halo, and
+    // each crossing is a step of light in the middle of the frame (measured: 3 a second). The halo sits
+    // back for that passage, so a scale passing over it is a small change.
+    let busy = ramp(c.line(9, c.len * 0.55) - 3.0, c.line(9, c.len * 0.55) + 1.0, c.t) * (1.0 - ramp(c.line(14, c.len * 0.85) + 1.0, c.line(14, c.len * 0.85) + 6.0, c.t))
+    if c.volumes(false) {
+        s.instance(k.box, bloodshot.Transform3D.at(o).scaled(0.7, 0.7, 0.7), bloodshot.opera_kit.halo_material(k.star.halo, v(0.16, 0.10, 0.04).mul(1.0 - 0.6 * busy), 0.7))
+    }
+    s.point_light(k.card, bloodshot.PointLight3D { position: o, intensity: v(1.0, 0.78, 0.5).mul(13.0), softening2: 0.7, radius: 0.05 })
+    // A ring (a window), a spiral, a huge clumsy copy of the scout that falls apart; then it gathers again.
+    let ring_at = c.line(1, 8.0) - 1.5
+    let spiral_at = c.line(5, c.len * 0.35)
+    let copy_at = c.line(9, c.len * 0.55)
+    let fall_at = c.line(12, c.len * 0.72)
+    let gather_at = c.line(14, c.len * 0.85)
+    let facing = lens.eye.unit()
+    let count: u32 = if c.tier >= 3u32 { 1000u32 } else { 1500u32 }
+    let sh = if c.t < spiral_at { bloodshot.opera_kit.DarkShapes { facing, scale: 2.6, ember: 0.55, from: 0u32, to: 1u32, morph: ramp(ring_at, ring_at + 6.0, c.t), count } }
+        else if c.t < copy_at { bloodshot.opera_kit.DarkShapes { facing, scale: 2.6, ember: 0.55, from: 1u32, to: 2u32, morph: ramp(spiral_at, spiral_at + 6.0, c.t), count } }
+        else if c.t < fall_at { bloodshot.opera_kit.DarkShapes { facing, scale: 2.6, ember: 0.55, from: 2u32, to: 3u32, morph: ramp(copy_at, copy_at + 6.0, c.t), count } }
+        else if c.t < gather_at { bloodshot.opera_kit.DarkShapes { facing, scale: 2.6, ember: 0.55, from: 3u32, to: 0u32, morph: ramp(fall_at, fall_at + std.num.max<f32>(4.0, std.num.min<f32>(9.0, gather_at - fall_at - 0.3)), c.t), count } }
+        else { bloodshot.opera_kit.DarkShapes { facing, scale: 2.6, ember: 0.55, from: 0u32, to: 1u32, morph: ramp(gather_at, gather_at + 9.0, c.t), count } }
+    bloodshot.opera_kit.draw_dark_shapes(mut s, c.t, k.dark, sh)
+    look(0.02, 1.0)
+}
+
+// ── a3s5 · Rook knew ─────────────────────────────────────────────────────────
+
+priv const A35_BRIDGE: bloodshot.V3 = bloodshot.V3 { x: -6.0, y: 12.0, z: -232.0 }
+priv const A35_SPIKE: bloodshot.V3 = bloodshot.V3 { x: 9.0, y: -3.0, z: -176.0 }
+
+priv fn a35_bridge_place() -> bloodshot.Transform3D {
+    bloodshot.Transform3D { x: v(-0.04, 0.0, 0.0), y: v(0.0, 0.04, 0.0), z: v(0.0, 0.0, -0.04), origin: A35_BRIDGE }
+}
+
+priv fn a35_out(c: Ctx) -> f32 { c.line(6, c.len * 0.6) - 1.0 }
+
+priv fn a35_cam(c: Ctx, t: f32) -> bloodshot.Camera3D {
+    let room = a35_bridge_place()
+    let out = a35_out(c)
+    // A slow track past the two figures, then out through the glass and up over the canyon.
+    let u_in = 0.5 * span(0.0, out, t) + 0.5 * settle(span(0.0, out, t))
+    let eye_in = room.point(vmix(v(-3.4, 2.4, 4.6), v(0.0, 2.5, -6.2), u_in))
+    let e = glide(span(out, c.len - 2.0, t))
+    let eye = vmix(eye_in, v(2.0, 26.0, -182.0), e)
+    cam(eye, vmix(v(4.0, 4.0, -150.0), v(0.0, -6.0, 40.0), glide(span(0.1, 1.0, e))), mixf(0.022, 0.020, e))
+}
+
+/// a3s5 · the needle aimed at the star; then two fleets where there was one.
+pub fn rook_knew(k: Kit, c: Ctx, mut s: bloodshot.Scene3D) -> bloodshot.gpu.CinemaGrade {
+    let lens = a35_cam(c, c.t)
+    c.expose(mut s, lens, a35_cam(c, c.t + c.shutter_s), c.trace(k.sky(SKY_EMBER, 1.3, 0.9), Budget { bounces: 3u32 }))
+    asha_star(k, mut s, c.t, ASHA_S, 5.2, 0.0, false)
+    asha_world(k, c, mut s, 1.0)
+    let n = wall_count(c)
+    bloodshot.opera_kit.draw_fleet(mut s, c.t, bloodshot.opera_kit.Fleet { has_flagship: false, ..k.concord }, wall_concord(lens.eye, n))
+    // The Reach fleet: jump needles by the hundred, in one slow rolling wave.
+    fleet_arriving(k, mut s, c.t, k.reach, wall_reach(lens.eye, n), c.t - (c.line(7, c.len * 0.75) - 1.0), 9.0, 3.0)
+    // The Spike swung into place, light running along its length.
+    let swing = glide(span(0.0, a35_out(c) + 6.0, c.t))
+    let from = v(0.35, 0.80, 0.50).unit()
+    let aim = vmix(from, ASHA_S.unit(), swing).unit()
+    bloodshot.opera_kit.draw_spike(mut s, c.t, k.spike, bloodshot.opera_kit.SpikeParams { place: bow_to(A35_SPIKE, aim, v(0.0, 1.0, 0.0), 1.1), charge: ramp(8.0, a35_out(c) + 8.0, c.t) })
+    if c.t < a35_out(c) + 3.0 {
+        bloodshot.opera_kit.draw_bridge(mut s, c.t, k.rooms, bloodshot.opera_kit.BridgeParams { place: a35_bridge_place(), dress: 0u32, figures: [
+            bloodshot.opera_kit.Figure { x: -1.3, z: -3.3, pose: 0u32 }, bloodshot.opera_kit.Figure { x: 1.4, z: -2.7, pose: 1u32, turn: -0.9 }
+            bloodshot.opera_kit.Figure {}, bloodshot.opera_kit.Figure {}
+        ] })
+    }
+    look(0.0015, 1.0)
+}
